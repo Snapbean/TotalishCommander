@@ -72,8 +72,7 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
         scroll.borderType = .lineBorder
 
         let content = NSView()
-        content.wantsLayer = true
-        content.layer?.backgroundColor = Theme.chrome.cgColor
+        sheet.backgroundColor = Theme.chrome
         for v in [label, search, scroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)

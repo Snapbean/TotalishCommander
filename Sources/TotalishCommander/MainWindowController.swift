@@ -46,7 +46,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         window.minSize = NSSize(width: 720, height: 400)
         window.backgroundColor = Theme.chrome
         window.titlebarAppearsTransparent = true // chrome runs up through the title bar
-        window.appearance = NSAppearance(named: .aqua) // fixed retro palette, independent of dark mode
         window.setFrameAutosaveName("MainWindow")
         if !window.setFrameUsingName("MainWindow") { window.center() }
         super.init(window: window)

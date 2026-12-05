@@ -114,13 +114,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         scroll.backgroundColor = Theme.panelBackground
 
         // Header and file list share one rounded card.
-        let frame = NSView()
+        let frame = PanelCardView()
         frame.wantsLayer = true
-        frame.layer?.backgroundColor = Theme.panelBackground.cgColor
-        frame.layer?.borderColor = Theme.border.cgColor
-        frame.layer?.borderWidth = 1
-        frame.layer?.cornerRadius = Theme.cornerRadius
-        frame.layer?.masksToBounds = true
         for v in [header, scroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             frame.addSubview(v)

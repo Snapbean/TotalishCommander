@@ -121,6 +121,20 @@ final class FileCellView: NSTableCellView {
     }
 }
 
+/// Rounded, bordered card holding a panel's header and file list.
+final class PanelCardView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    // Called again whenever the system switches between light and dark.
+    override func updateLayer() {
+        layer?.backgroundColor = Theme.panelBackground.cgColor
+        layer?.borderColor = Theme.border.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = Theme.cornerRadius
+        layer?.masksToBounds = true
+    }
+}
+
 /// Path header at the top of each panel; navy when the panel is active.
 final class PanelHeaderView: NSView {
     let label = NSTextField(labelWithString: "")
