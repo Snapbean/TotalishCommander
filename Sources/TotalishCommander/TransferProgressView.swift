@@ -22,6 +22,14 @@ final class TransferProgressList: NSStackView {
         return row
     }
 
+    /// ⌘.: cancels the most recently started transfer. Returns false when there is nothing to cancel.
+    func cancelNewest() -> Bool {
+        guard let row = arrangedSubviews.compactMap({ $0 as? TransferProgressRow }).last(where: { !$0.isCancelling })
+        else { return false }
+        row.cancel()
+        return true
+    }
+
     func finish(_ row: TransferProgressRow) {
         row.stop()
         removeArrangedSubview(row)
@@ -36,7 +44,9 @@ final class TransferProgressRow: NSView {
     private let title = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private let bar = RetroProgressBar()
+    private let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private var timer: Timer?
+    private(set) var isCancelling = false
 
     private static let bytes: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -57,8 +67,15 @@ final class TransferProgressRow: NSView {
         detail.lineBreakMode = .byTruncatingMiddle
         detail.alignment = .right
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        cancelButton.controlSize = .small
+        cancelButton.font = Theme.smallFont
+        cancelButton.bezelStyle = .push
+        cancelButton.refusesFirstResponder = true // keep keyboard focus in the panels
+        cancelButton.toolTip = "Cancel (⌘.)"
+        cancelButton.target = self
+        cancelButton.action = #selector(cancel)
 
-        for v in [title, detail, bar] as [NSView] {
+        for v in [title, detail, bar, cancelButton] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -67,11 +84,13 @@ final class TransferProgressRow: NSView {
             title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             detail.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
             detail.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 12),
-            detail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            detail.trailingAnchor.constraint(equalTo: cancelButton.leadingAnchor, constant: -8),
             detail.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.6),
             bar.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 3),
             bar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bar.trailingAnchor.constraint(equalTo: cancelButton.leadingAnchor, constant: -8),
+            cancelButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            cancelButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             bar.heightAnchor.constraint(equalToConstant: 12),
             bar.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
@@ -83,6 +102,14 @@ final class TransferProgressRow: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc func cancel() {
+        guard !isCancelling else { return }
+        isCancelling = true
+        cancelButton.isEnabled = false
+        progress.cancel() // the engine stops after interrupting the current file
+        refresh()
+    }
+
     func stop() {
         timer?.invalidate()
         timer = nil
@@ -91,6 +118,10 @@ final class TransferProgressRow: NSView {
     private func refresh() {
         let s = progress.snapshot
         bar.fraction = s.fraction
+        if isCancelling {
+            detail.stringValue = "Cancelling …"
+            return
+        }
         guard s.totalBytes > 0 else {
             detail.stringValue = "Preparing …"
             return

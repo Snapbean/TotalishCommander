@@ -166,3 +166,14 @@ private func item(_ name: String, dir: Bool = false, size: Int64 = 0, age: TimeI
     #expect(s.exists("dst/src/big.bin") && !s.exists("src"))
     #expect(progress.snapshot.doneBytes == 4000)
 }
+
+@Test func cancelledTransferCopiesNothingAndReportsNoError() throws {
+    let s = try Sandbox()
+    try s.file("src/a.txt", "A")
+    let progress = TransferProgress()
+    progress.cancel()
+    let errors = Transfers.transfer(.move, plan: try Transfers.plan(sources: [s.root.appendingPathComponent("src")], destination: try s.dir("dst")),
+                                    policy: .skip, progress: progress)
+    #expect(errors.isEmpty)
+    #expect(!s.exists("dst/src") && s.read("src/a.txt") == "A")
+}

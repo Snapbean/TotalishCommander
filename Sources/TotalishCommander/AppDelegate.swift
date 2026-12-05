@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         files.addItem(item("Rename…", #selector(MainWindowController.renameFile(_:)), fkey: NSF6FunctionKey, modifiers: .shift))
         files.addItem(item("New Folder…", #selector(MainWindowController.makeDirectory(_:)), fkey: NSF7FunctionKey))
         files.addItem(item("Move to Trash…", #selector(MainWindowController.deleteFiles(_:)), fkey: NSF8FunctionKey))
+        files.addItem(.separator())
+        files.addItem(withTitle: "Cancel Transfer", action: #selector(MainWindowController.cancelTransfer(_:)), keyEquivalent: ".")
         main.addItem(submenu: files, title: "Files")
 
         let edit = NSMenu(title: "Edit")

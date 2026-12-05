@@ -33,7 +33,9 @@ public enum SFTP {
     /// Runs sftp batch commands against `host` and returns stdout.
     /// `onCommand` is called as each command starts (sftp echoes "sftp> <command>" in batch mode).
     @discardableResult
-    static func run(_ host: String, _ commands: [String], onCommand: ((Int) -> Void)? = nil) throws -> String {
+    /// Cancelling `progress` terminates the sftp process.
+    static func run(_ host: String, _ commands: [String], progress: TransferProgress? = nil,
+                    onCommand: ((Int) -> Void)? = nil) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
         process.arguments = ["-q", "-b", "-"] + sshOptions + [host]
@@ -48,6 +50,8 @@ public enum SFTP {
         process.standardOutput = output
         process.standardError = errors
         try process.run()
+        progress?.onCancel { process.terminate() }
+        defer { progress?.onCancel(nil) }
         input.fileHandleForWriting.write(commands.joined(separator: "\n").data(using: .utf8)! + Data("\n".utf8))
         try? input.fileHandleForWriting.close()
         var out = Data()
@@ -176,12 +180,18 @@ public enum SFTP {
     private static func runCopies(host: String, setup: [String], files: [FileCopy], command: (FileCopy) -> String,
                                   progress: TransferProgress) throws {
         guard !files.isEmpty || !setup.isEmpty else { return }
-        try run(host, setup + files.map(command)) { index in
-            let file = index - setup.count
-            if file > 0 { progress.finish() }
-            if files.indices.contains(file) {
-                progress.begin(files[file].to.lastPathComponent, target: files[file].to, size: files[file].size)
+        try progress.checkCancelled()
+        do {
+            try run(host, setup + files.map(command), progress: progress) { index in
+                let file = index - setup.count
+                if file > 0 { progress.finish() }
+                if files.indices.contains(file) {
+                    progress.begin(files[file].to.lastPathComponent, target: files[file].to, size: files[file].size)
+                }
             }
+        } catch {
+            try progress.checkCancelled() // a terminated sftp reports a cancel, not an error
+            throw error
         }
         if !files.isEmpty { progress.finish() }
     }

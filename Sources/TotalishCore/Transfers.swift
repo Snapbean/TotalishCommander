@@ -76,8 +76,12 @@ public enum Transfers {
         defer { poller.stop() }
         for job in jobs {
             do {
+                try progress.checkCancelled()
                 try transferItem(kind, job.tree.root, in: job.tree, to: job.target, policy: policy,
                                  weight: job.weight, progress: progress, errors: &errors)
+            } catch is TransferCancelled {
+                removePartialFile(progress)
+                break
             } catch {
                 errors.append(TransferError(source: job.tree.root.url, message: error.localizedDescription))
             }
@@ -85,9 +89,17 @@ public enum Transfers {
         return errors
     }
 
+    /// After a cancel, the file that was being written is incomplete: remove it. Finished files stay.
+    private static func removePartialFile(_ progress: TransferProgress) {
+        guard let (target, _) = progress.currentFile() else { return }
+        if target.isRemote { _ = try? SFTP.run(target.host!, ["-rm \(SFTP.quote(target.remotePath))"]) }
+        else { try? FileManager.default.removeItem(at: target) }
+    }
+
     private static func transferItem(_ kind: TransferKind, _ source: FileItem, in tree: Tree, to target: URL,
                                      policy: ConflictPolicy, weight: Int64, progress: TransferProgress,
                                      errors: inout [TransferError]) throws {
+        try progress.checkCancelled()
         let src = source.url
         if src.isSameMachine(as: target) {
             if path(src) == path(target) { throw SFTPError(message: "Source and target are the same.") }
@@ -103,6 +115,8 @@ public enum Transfers {
                     do {
                         try transferItem(kind, child, in: tree, to: target.child(child.name), policy: policy,
                                          weight: weight, progress: progress, errors: &errors)
+                    } catch let cancelled as TransferCancelled {
+                        throw cancelled
                     } catch {
                         errors.append(TransferError(source: child.url, message: error.localizedDescription))
                     }
@@ -137,8 +151,9 @@ public enum Transfers {
         case (false, false):
             for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
             for file in files {
+                try progress.checkCancelled()
                 progress.begin(file.to.lastPathComponent, target: file.to, size: file.size)
-                try fm.copyItem(at: file.from, to: file.to)
+                try copyLocalFile(file, progress: progress)
                 progress.finish()
             }
         case (false, true):
@@ -155,6 +170,38 @@ public enum Transfers {
             try SFTP.download(staged, host: source.url.host!, progress: progress)
             let uploads = zip(staged, files).map { FileCopy(from: $0.to, to: $1.to, size: $0.size) }
             try SFTP.upload(uploads, creating: dirs, host: target.host!, progress: progress)
+        }
+    }
+
+    /// copyfile(3) rather than FileManager: it reports progress and can be stopped mid-file.
+    /// Clones on APFS when possible; symlinks are copied as links.
+    private static func copyLocalFile(_ file: FileCopy, progress: TransferProgress) throws {
+        final class Context {
+            let progress: TransferProgress
+            let target: URL
+            init(_ progress: TransferProgress, _ target: URL) { self.progress = progress; self.target = target }
+        }
+        let context = Context(progress, file.to)
+        let state = copyfile_state_alloc()
+        defer { copyfile_state_free(state) }
+        let callback: copyfile_callback_t = { what, stage, state, _, _, ctx in
+            let context = Unmanaged<Context>.fromOpaque(ctx!).takeUnretainedValue()
+            if context.progress.isCancelled { return COPYFILE_QUIT }
+            if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS {
+                var copied: off_t = 0
+                copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied)
+                context.progress.update(Int64(copied), for: context.target)
+            }
+            return COPYFILE_CONTINUE
+        }
+        copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB), unsafeBitCast(callback, to: UnsafeRawPointer.self))
+        copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), Unmanaged.passUnretained(context).toOpaque())
+        let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_NOFOLLOW | COPYFILE_EXCL | COPYFILE_CLONE)
+        let result = withExtendedLifetime(context) { copyfile(file.from.path, file.to.path, state, flags) }
+        guard result == 0 else {
+            try progress.checkCancelled()
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno),
+                          userInfo: [NSLocalizedDescriptionKey: "\(file.from.lastPathComponent): \(String(cString: strerror(errno)))"])
         }
     }
 
@@ -175,7 +222,10 @@ public enum Transfers {
             byParent = Dictionary(grouping: entries) { path($0.url.parentDirectory ?? $0.url) }
         }
 
-        func children(of url: URL) -> [FileItem] { byParent[path(url)] ?? [] }
+        /// In name order, so files are copied in a predictable order.
+        func children(of url: URL) -> [FileItem] {
+            (byParent[path(url)] ?? []).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
 
         func size(of item: FileItem) -> Int64 {
             item.isDirectory ? children(of: item.url).reduce(0) { $0 + size(of: $1) } : item.size

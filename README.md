@@ -31,6 +31,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⇧F6 | Rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
+| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar) |
 | ⌥F1 / ⌥F2 | Location menu for the left / right panel: This Mac, volumes, Tailscale machines |
 | ⌘R | Refresh |
 | ⌘⇧. | Show / hide hidden files |

@@ -138,6 +138,31 @@ func remoteRoundTrip() throws {
     #expect(errors.isEmpty, "\(errors)")
     #expect(s.read("target-panel/x/up/sub/b.txt") == "B")
 
+    // Cancel mid-upload: finished files stay, the half-written one is removed, no error is reported.
+    try s.file("cancel/a.txt", "A")
+    let big = s.root.appendingPathComponent("cancel/zz-big.bin")
+    try Data(count: 200 * 1024 * 1024).write(to: big) // big enough to still be running on a fast link
+    let cancelProgress = TransferProgress()
+    let cancelPlan = try Transfers.plan(sources: [s.root.appendingPathComponent("cancel")], destination: remoteRoot)
+    let finished = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var cancelErrors: [TransferError] = []
+    DispatchQueue.global().async {
+        cancelErrors = Transfers.transfer(.copy, plan: cancelPlan, policy: .skip, progress: cancelProgress)
+        finished.signal()
+    }
+    let deadline = Date().addingTimeInterval(60)
+    while cancelProgress.snapshot.currentName != "zz-big.bin" {
+        #expect(Date() < deadline); if Date() > deadline { break }
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+    Thread.sleep(forTimeInterval: 0.5) // let some of the big file arrive
+    cancelProgress.cancel()
+    #expect(finished.wait(timeout: .now() + 20) == .success)
+    #expect(cancelErrors.isEmpty, "\(cancelErrors)")
+    #expect(cancelProgress.snapshot.doneBytes < cancelProgress.snapshot.totalBytes)
+    #expect(try SFTP.item(at: remoteRoot.child("cancel/a.txt")) != nil)
+    #expect(try SFTP.item(at: remoteRoot.child("cancel/zz-big.bin")) == nil)
+
     // Delete is permanent and recursive.
     #expect(Transfers.delete([remoteRoot.child("x")]).isEmpty)
     #expect(try SFTP.item(at: remoteRoot.child("x")) == nil)

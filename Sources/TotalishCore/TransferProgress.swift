@@ -20,8 +20,36 @@ public final class TransferProgress: @unchecked Sendable {
     private var currentSize: Int64 = 0
     private var currentName = ""
     private var currentTarget: URL?
+    private var cancelled = false
+    private var cancelHandler: (() -> Void)?
 
     public init() {}
+
+    // MARK: - Cancellation
+
+    public var isCancelled: Bool { lock.withLock { cancelled } }
+
+    /// Stops the transfer: the engine finishes no further files and interrupts the running one.
+    public func cancel() {
+        let handler = lock.withLock { () -> (() -> Void)? in
+            cancelled = true
+            return cancelHandler
+        }
+        handler?()
+    }
+
+    /// How to interrupt the work in flight (e.g. terminate an sftp process). Runs at once if already cancelled.
+    func onCancel(_ handler: (() -> Void)?) {
+        let runNow = lock.withLock { () -> Bool in
+            cancelHandler = handler
+            return cancelled && handler != nil
+        }
+        if runNow { handler?() }
+    }
+
+    func checkCancelled() throws {
+        if isCancelled { throw TransferCancelled() }
+    }
 
     public var snapshot: Snapshot {
         lock.withLock {
@@ -68,6 +96,8 @@ public final class TransferProgress: @unchecked Sendable {
         lock.withLock { if currentTarget == target { currentBytes = bytes } }
     }
 }
+
+struct TransferCancelled: Error {}
 
 /// Measures how far the current file has got by checking the partially written target.
 /// Remote targets cost a round trip, so they're checked less often and only for larger files.
