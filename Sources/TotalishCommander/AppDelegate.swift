@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // All file commands go through the responder chain to MainWindowController.
         let files = NSMenu(title: "Files")
+        files.addItem(item("Quick Look", #selector(MainWindowController.toggleQuickLook(_:)), fkey: NSF3FunctionKey))
         files.addItem(item("Copy…", #selector(MainWindowController.copyFiles(_:)), fkey: NSF5FunctionKey))
         files.addItem(item("Move…", #selector(MainWindowController.moveFiles(_:)), fkey: NSF6FunctionKey))
         files.addItem(item("Rename…", #selector(MainWindowController.renameFile(_:)), fkey: NSF6FunctionKey, modifiers: .shift))
@@ -42,6 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(submenu: edit, title: "Edit")
 
         let view = NSMenu(title: "View")
+        // Choosing the active sort again reverses it.
+        view.addItem(withTitle: "Sort by Name", action: #selector(MainWindowController.sortByName(_:)), keyEquivalent: "1")
+        view.addItem(withTitle: "Sort by Extension", action: #selector(MainWindowController.sortByExtension(_:)), keyEquivalent: "2")
+        view.addItem(withTitle: "Sort by Size", action: #selector(MainWindowController.sortBySize(_:)), keyEquivalent: "3")
+        view.addItem(withTitle: "Sort by Date", action: #selector(MainWindowController.sortByDate(_:)), keyEquivalent: "4")
+        view.addItem(.separator())
         view.addItem(withTitle: "Refresh", action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")
         view.addItem(withTitle: "Show Hidden Files", action: #selector(MainWindowController.toggleHidden(_:)), keyEquivalent: ".")
             .keyEquivalentModifierMask = [.command, .shift]

@@ -4,7 +4,7 @@ import TotalishCore
 final class MainWindowController: NSWindowController, NSWindowDelegate, PanelControllerDelegate {
     private let left: PanelController
     private let right: PanelController
-    private var active: PanelController
+    private(set) var active: PanelController
     private var inactive: PanelController { active === left ? right : left }
     private var runningOperations = 0
     private var started = false
@@ -62,6 +62,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         split.spacing = 6
 
         let bar = FunctionKeyBar(items: [
+            ("F3", "View", #selector(toggleQuickLook(_:))),
             ("F5", "Copy", #selector(copyFiles(_:))),
             ("F6", "Move", #selector(moveFiles(_:))),
             ("⇧F6", "Rename", #selector(renameFile(_:))),
@@ -92,6 +93,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         active = panel
         left.isActive = panel === left
         right.isActive = panel === right
+        refreshQuickLook()
     }
 
     // MARK: - PanelControllerDelegate
@@ -193,6 +195,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     @objc func markAll(_ sender: Any?) { active.markAll() }
     @objc func unmarkAll(_ sender: Any?) { active.clearMarks() }
+
+    @objc func sortByName(_ sender: Any?) { active.sort(by: .name) }
+    @objc func sortByExtension(_ sender: Any?) { active.sort(by: .ext) }
+    @objc func sortBySize(_ sender: Any?) { active.sort(by: .size) }
+    @objc func sortByDate(_ sender: Any?) { active.sort(by: .date) }
 
     @objc func refresh(_ sender: Any?) {
         left.reload()

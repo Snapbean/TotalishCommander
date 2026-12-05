@@ -106,3 +106,21 @@ struct Sandbox {
     #expect(s.exists("right/sub/x.txt") && s.exists("right/sub/y.txt"))
     #expect(!s.exists("left/sub"))
 }
+
+private func item(_ name: String, dir: Bool = false, size: Int64 = 0, age: TimeInterval = 0) -> FileItem {
+    FileItem(url: URL(fileURLWithPath: "/x/\(name)"), name: name, isDirectory: dir, isHidden: false,
+             size: size, modified: Date(timeIntervalSince1970: 1_000_000 - age))
+}
+
+@Test func sortsBySizeDateAndExtKeepingFoldersFirst() {
+    let parent = FileItem(url: URL(fileURLWithPath: "/"), name: "..", isDirectory: true, isHidden: false,
+                          size: 0, modified: nil, isParentLink: true)
+    let items = [item("b.txt", size: 10, age: 5), item("a.pdf", size: 300, age: 1), item("c.md", size: 20, age: 9),
+                 item("zdir", dir: true, age: 0), item("adir", dir: true, age: 50), parent]
+
+    #expect(SortOrder(key: .name).sorted(items).map(\.name) == ["..", "adir", "zdir", "a.pdf", "b.txt", "c.md"])
+    #expect(SortOrder(key: .name, ascending: false).sorted(items).map(\.name) == ["..", "zdir", "adir", "c.md", "b.txt", "a.pdf"])
+    #expect(SortOrder(key: .size, ascending: false).sorted(items).map(\.name) == ["..", "zdir", "adir", "a.pdf", "c.md", "b.txt"])
+    #expect(SortOrder(key: .date).sorted(items).map(\.name) == ["..", "adir", "zdir", "c.md", "b.txt", "a.pdf"])
+    #expect(SortOrder(key: .ext).sorted(items).map(\.name) == ["..", "adir", "zdir", "c.md", "a.pdf", "b.txt"])
+}

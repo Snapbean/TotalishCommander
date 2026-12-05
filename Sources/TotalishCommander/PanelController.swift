@@ -7,6 +7,7 @@ protocol PanelControllerDelegate: AnyObject {
     func panelRequestsSwitch(_ panel: PanelController)
     func panelRequestsDelete(_ panel: PanelController)
     func panelDidChangeDirectory(_ panel: PanelController)
+    func panelCursorDidMove(_ panel: PanelController)
     func showError(_ message: String)
 }
 
@@ -18,6 +19,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private(set) var items: [FileItem] = []
     private(set) var marked: Set<URL> = []
     var showHidden = false
+    private(set) var sortOrder = SortOrder.default
 
     let table = FileTableView()
     private let header = PanelHeaderView()
@@ -77,8 +79,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             col.minWidth = 40
             col.headerCell.alignment = align
             col.resizingMask = id == "name" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            // Size and date are most useful largest/newest first.
+            col.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: id == "name" || id == "ext")
             table.addTableColumn(col)
         }
+        table.sortDescriptors = [NSSortDescriptor(key: sortOrder.key.rawValue, ascending: sortOrder.ascending)]
         table.style = .plain
         table.rowHeight = 20
         table.intercellSpacing = NSSize(width: 6, height: 0)
@@ -140,7 +145,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let target = url.standardizedFileURL
         let list: [FileItem]
         do {
-            list = try DirectoryLister.list(target, showHidden: showHidden)
+            list = try DirectoryLister.list(target, showHidden: showHidden, sort: sortOrder)
         } catch {
             delegate?.showError("Cannot open \(target.path):\n\(error.localizedDescription)")
             return false
@@ -169,6 +174,24 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             }
             navigate(to: url)
         }
+    }
+
+    /// Sorts by `key`; choosing the current key again reverses the direction.
+    func sort(by key: SortKey) {
+        let ascending = key == sortOrder.key ? !sortOrder.ascending : (key == .name || key == .ext)
+        // Setting sortDescriptors triggers sortDescriptorsDidChange, which applies the order.
+        table.sortDescriptors = [NSSortDescriptor(key: key.rawValue, ascending: ascending)]
+    }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard let d = tableView.sortDescriptors.first, let key = d.key.flatMap(SortKey.init(rawValue:)) else { return }
+        let order = SortOrder(key: key, ascending: d.ascending)
+        guard order != sortOrder else { return }
+        sortOrder = order
+        let cursorName = cursorItem?.name
+        items = order.sorted(items)
+        table.reloadData()
+        table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0)
     }
 
     func clearMarks() {
@@ -245,6 +268,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     // MARK: - Table data
 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableViewSelectionDidChange(_ notification: Notification) { delegate?.panelCursorDidMove(self) }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { CursorRowView() }
 

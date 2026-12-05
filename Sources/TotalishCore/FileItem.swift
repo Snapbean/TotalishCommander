@@ -35,13 +35,61 @@ public struct FileItem: Equatable, Sendable {
     }
 }
 
+public enum SortKey: String, Sendable, CaseIterable {
+    case name, ext, size, date
+}
+
+public struct SortOrder: Equatable, Sendable {
+    public var key: SortKey
+    public var ascending: Bool
+
+    public init(key: SortKey, ascending: Bool = true) {
+        self.key = key
+        self.ascending = ascending
+    }
+
+    public static let `default` = SortOrder(key: .name)
+
+    /// Orders items: ".." first, then directories, then files. Directories have no extension or size,
+    /// so for those keys they fall back to name. Ties are broken by name.
+    public func sorted(_ items: [FileItem]) -> [FileItem] {
+        let parent = items.filter(\.isParentLink)
+        let dirs = items.filter { $0.isDirectory && !$0.isParentLink }
+        let files = items.filter { !$0.isDirectory }
+        return parent + sortGroup(dirs) + sortGroup(files)
+    }
+
+    private func sortGroup(_ group: [FileItem]) -> [FileItem] {
+        group.sorted { a, b in
+            var result = compare(a, b)
+            if result == .orderedSame { result = a.name.localizedStandardCompare(b.name) }
+            return ascending ? result == .orderedAscending : result == .orderedDescending
+        }
+    }
+
+    private func compare(_ a: FileItem, _ b: FileItem) -> ComparisonResult {
+        switch key {
+        case .name:
+            return a.name.localizedStandardCompare(b.name)
+        case .ext:
+            return a.fileExtension.localizedStandardCompare(b.fileExtension)
+        case .size:
+            guard !a.isDirectory else { return .orderedSame }
+            return a.size == b.size ? .orderedSame : (a.size < b.size ? .orderedAscending : .orderedDescending)
+        case .date:
+            let da = a.modified ?? .distantPast, db = b.modified ?? .distantPast
+            return da == db ? .orderedSame : (da < db ? .orderedAscending : .orderedDescending)
+        }
+    }
+}
+
 public enum DirectoryLister {
     private static let keys: [URLResourceKey] = [
         .isDirectoryKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey,
     ]
 
-    /// Lists a directory: ".." first (unless at root), then directories, then files, each sorted by name.
-    public static func list(_ directory: URL, showHidden: Bool) throws -> [FileItem] {
+    /// Lists a directory: ".." first (unless at root), then directories, then files, each group sorted by `sort`.
+    public static func list(_ directory: URL, showHidden: Bool, sort: SortOrder = .default) throws -> [FileItem] {
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: keys, options: [])
 
@@ -58,10 +106,7 @@ public enum DirectoryLister {
                 modified: v?.contentModificationDate)
         }
 
-        items.sort { a, b in
-            if a.isDirectory != b.isDirectory { return a.isDirectory }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
+        items = sort.sorted(items)
 
         let parent = directory.deletingLastPathComponent()
         if parent.standardizedFileURL.path != directory.standardizedFileURL.path {
