@@ -5,6 +5,7 @@ A keyboard-first, two-panel file manager for macOS, inspired by Total Commander.
 ## Build & run
 
 ```sh
+./scripts/create-signing-identity.sh   # once: stable local signing, so macOS remembers folder permissions
 ./scripts/make-app.sh          # builds build/TotalishCommander.app
 open build/TotalishCommander.app
 swift test                     # core file-operation tests

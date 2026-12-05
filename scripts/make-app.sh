@@ -26,5 +26,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
-echo "Built $APP"
+. scripts/signing.env
+if [ -f "$SIGNING_KEYCHAIN" ]; then
+    # Stable identity: macOS privacy permissions survive rebuilds.
+    security unlock-keychain -p "$SIGNING_KEYCHAIN_PASSWORD" "$SIGNING_KEYCHAIN"
+    codesign --force --sign "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN" "$APP" 2>/dev/null
+    echo "Built $APP (signed as \"$SIGNING_IDENTITY\")"
+else
+    codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+    echo "Built $APP (ad-hoc signed: macOS will ask for folder access again after each rebuild;" \
+         "run scripts/create-signing-identity.sh once to fix that)"
+fi
