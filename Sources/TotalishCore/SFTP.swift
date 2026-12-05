@@ -31,8 +31,9 @@ public enum SFTP {
     }
 
     /// Runs sftp batch commands against `host` and returns stdout.
+    /// `onCommand` is called as each command starts (sftp echoes "sftp> <command>" in batch mode).
     @discardableResult
-    static func run(_ host: String, _ commands: [String]) throws -> String {
+    static func run(_ host: String, _ commands: [String], onCommand: ((Int) -> Void)? = nil) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
         process.arguments = ["-q", "-b", "-"] + sshOptions + [host]
@@ -49,7 +50,21 @@ public enum SFTP {
         try process.run()
         input.fileHandleForWriting.write(commands.joined(separator: "\n").data(using: .utf8)! + Data("\n".utf8))
         try? input.fileHandleForWriting.close()
-        let out = output.fileHandleForReading.readDataToEndOfFile()
+        var out = Data()
+        var pending = Data()
+        var started = 0
+        while case let chunk = output.fileHandleForReading.availableData, !chunk.isEmpty {
+            out.append(chunk)
+            guard let onCommand else { continue }
+            pending.append(chunk)
+            while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
+                if pending[pending.startIndex..<newline].starts(with: Data("sftp> ".utf8)) {
+                    onCommand(started)
+                    started += 1
+                }
+                pending.removeSubrange(pending.startIndex...newline)
+            }
+        }
         process.waitUntilExit()
         let err = (try? Data(contentsOf: errorFile)) ?? Data()
         let stdout = String(decoding: out, as: UTF8.self)
@@ -97,6 +112,25 @@ public enum SFTP {
         return items
     }
 
+    /// Everything below `root`, listing one directory level per round trip.
+    public static func listTree(_ root: URL) throws -> [FileItem] {
+        var result: [FileItem] = []
+        var level = [root]
+        while !level.isEmpty {
+            let out = try run(root.host!, level.map { "ls -lan \(quote($0.remotePath))" })
+            let items = SFTPListing.parse(out, in: root)
+            result += items
+            level = items.filter(\.isDirectory).map(\.url)
+        }
+        return result
+    }
+
+    /// Current size of a (possibly still growing) remote file.
+    static func size(of url: URL) throws -> Int64? {
+        let out = try run(url.host!, ["ls -lan \(quote(url.remotePath))"])
+        return SFTPListing.parse(out, in: url.parentDirectory ?? url).first?.size
+    }
+
     /// The entry for `url`, or nil when it doesn't exist.
     public static func item(at url: URL) throws -> FileItem? {
         guard let parent = url.parentDirectory else {
@@ -121,14 +155,35 @@ public enum SFTP {
 
     // MARK: - Changes
 
-    /// Copies a local file or folder to `target`, which must not exist yet.
-    public static func upload(_ local: URL, to target: URL) throws {
-        try run(target.host!, ["put -r -p \(quote(local.path)) \(quote(target.remotePath))"])
+    /// Copies a remote file to the local `target`.
+    public static func download(_ source: URL, to target: URL) throws {
+        try run(source.host!, ["get -p \(quote(source.remotePath)) \(quote(target.path))"])
     }
 
-    /// Copies a remote file or folder to the local `target`, which must not exist yet.
-    public static func download(_ source: URL, to target: URL) throws {
-        try run(source.host!, ["get -r -p \(quote(source.remotePath)) \(quote(target.path))"])
+    /// Creates `directories` (parents first) on `host` and uploads local files, all in one session.
+    static func upload(_ files: [FileCopy], creating directories: [URL], host: String, progress: TransferProgress) throws {
+        try runCopies(host: host, setup: directories.map { "-mkdir \(quote($0.remotePath))" }, files: files,
+                      command: { "put -p \(quote($0.from.path)) \(quote($0.to.remotePath))" }, progress: progress)
+    }
+
+    /// Downloads remote files (target folders must exist), all in one session.
+    static func download(_ files: [FileCopy], host: String, progress: TransferProgress) throws {
+        try runCopies(host: host, setup: [], files: files,
+                      command: { "get -p \(quote($0.from.remotePath)) \(quote($0.to.path))" }, progress: progress)
+    }
+
+    /// Runs one put/get per file in a single batch; sftp's command echo marks when each file starts.
+    private static func runCopies(host: String, setup: [String], files: [FileCopy], command: (FileCopy) -> String,
+                                  progress: TransferProgress) throws {
+        guard !files.isEmpty || !setup.isEmpty else { return }
+        try run(host, setup + files.map(command)) { index in
+            let file = index - setup.count
+            if file > 0 { progress.finish() }
+            if files.indices.contains(file) {
+                progress.begin(files[file].to.lastPathComponent, target: files[file].to, size: files[file].size)
+            }
+        }
+        if !files.isEmpty { progress.finish() }
     }
 
     public static func rename(_ source: URL, to target: URL) throws {
@@ -175,13 +230,16 @@ public enum SFTPListing {
         ) else { return nil }
         let perms = m.1
         let isLink = perms.hasPrefix("l")
-        var name = String(m.6)
-        if isLink, let arrow = name.range(of: " -> ") { name = String(name[..<arrow.lowerBound]) }
-        // `ls <dir>` prints each entry as "<dir>/<name>".
-        name = (name as NSString).lastPathComponent
+        var path = String(m.6)
+        if isLink, let arrow = path.range(of: " -> ") { path = String(path[..<arrow.lowerBound]) }
+        // `ls <dir>` prints each entry as "<dir>/<name>"; batched listings of several folders rely on that.
+        let name = (path as NSString).lastPathComponent
         guard name != ".", name != ".." else { return nil }
+        let url = path.hasPrefix("/") && directory.isRemote
+            ? URL.remote(host: directory.host!, path: Location.normalize(path))
+            : directory.child(name)
         return FileItem(
-            url: directory.child(name),
+            url: url,
             name: name,
             isDirectory: perms.hasPrefix("d"),
             isHidden: name.hasPrefix("."),

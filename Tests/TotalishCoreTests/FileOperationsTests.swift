@@ -49,8 +49,8 @@ struct Sandbox {
     let a = try s.file("left/a.txt", "A")
     let d = try s.dir("left/sub"); try s.file("left/sub/inner.txt", "I")
     let right = try s.dir("right")
-    let plan = FileOperations.plan(sources: [a, d], destination: right)
-    let errors = FileOperations.transfer(.copy, plan: plan, policy: .skip)
+    let plan = try Transfers.plan(sources: [a, d], destination: right)
+    let errors = Transfers.transfer(.copy, plan: plan, policy: .skip)
     #expect(errors.isEmpty)
     #expect(s.read("right/a.txt") == "A")
     #expect(s.read("right/sub/inner.txt") == "I")
@@ -61,7 +61,7 @@ struct Sandbox {
     let s = try Sandbox()
     let a = try s.file("left/a.txt", "A")
     let right = try s.dir("right")
-    FileOperations.transfer(.move, plan: FileOperations.plan(sources: [a], destination: right), policy: .skip)
+    Transfers.transfer(.move, plan: try Transfers.plan(sources: [a], destination: right), policy: .skip)
     #expect(s.read("right/a.txt") == "A")
     #expect(!s.exists("left/a.txt"))
 }
@@ -69,7 +69,7 @@ struct Sandbox {
 @Test func singleSourceToNewNameRenames() throws {
     let s = try Sandbox()
     let a = try s.file("a.txt", "A")
-    FileOperations.transfer(.move, plan: FileOperations.plan(sources: [a], destination: s.root.appendingPathComponent("b.txt")), policy: .skip)
+    Transfers.transfer(.move, plan: try Transfers.plan(sources: [a], destination: s.root.appendingPathComponent("b.txt")), policy: .skip)
     #expect(s.read("b.txt") == "A" && !s.exists("a.txt"))
 }
 
@@ -78,14 +78,14 @@ struct Sandbox {
     let a = try s.file("left/a.txt", "new")
     let d = try s.dir("left/sub"); try s.file("left/sub/x.txt", "newx"); try s.file("left/sub/y.txt", "y")
     try s.file("right/a.txt", "old"); try s.file("right/sub/x.txt", "oldx")
-    let plan = FileOperations.plan(sources: [a, d], destination: s.root.appendingPathComponent("right"))
-    let conflicts = FileOperations.conflicts(in: plan).map(\.lastPathComponent).sorted()
+    let plan = try Transfers.plan(sources: [a, d], destination: s.root.appendingPathComponent("right"))
+    let conflicts = try Transfers.conflicts(in: plan).map(\.lastPathComponent).sorted()
     #expect(conflicts == ["a.txt", "x.txt"])
 
-    FileOperations.transfer(.copy, plan: plan, policy: .skip)
+    Transfers.transfer(.copy, plan: plan, policy: .skip)
     #expect(s.read("right/a.txt") == "old" && s.read("right/sub/x.txt") == "oldx" && s.read("right/sub/y.txt") == "y")
 
-    FileOperations.transfer(.copy, plan: plan, policy: .overwrite)
+    Transfers.transfer(.copy, plan: plan, policy: .overwrite)
     #expect(s.read("right/a.txt") == "new" && s.read("right/sub/x.txt") == "newx")
 }
 
@@ -93,8 +93,8 @@ struct Sandbox {
     let s = try Sandbox()
     let a = try s.file("a.txt")
     let d = try s.dir("d")
-    #expect(FileOperations.transfer(.copy, plan: FileOperations.plan(sources: [a], destination: s.root), policy: .overwrite).count == 1)
-    #expect(FileOperations.transfer(.copy, plan: FileOperations.plan(sources: [d], destination: d), policy: .overwrite).count == 1)
+    #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [a], destination: s.root), policy: .overwrite).count == 1)
+    #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [d], destination: d), policy: .overwrite).count == 1)
     #expect(s.exists("a.txt"))
 }
 
@@ -102,7 +102,7 @@ struct Sandbox {
     let s = try Sandbox()
     let d = try s.dir("left/sub"); try s.file("left/sub/y.txt", "y")
     try s.file("right/sub/x.txt", "x")
-    FileOperations.transfer(.move, plan: FileOperations.plan(sources: [d], destination: s.root.appendingPathComponent("right")), policy: .skip)
+    Transfers.transfer(.move, plan: try Transfers.plan(sources: [d], destination: s.root.appendingPathComponent("right")), policy: .skip)
     #expect(s.exists("right/sub/x.txt") && s.exists("right/sub/y.txt"))
     #expect(!s.exists("left/sub"))
 }
@@ -134,4 +134,35 @@ private func item(_ name: String, dir: Bool = false, size: Int64 = 0, age: TimeI
     }
     #expect(FileSortOrder(storageValue: "bogus") == nil)
     #expect(FileSortOrder(storageValue: "size:sideways") == nil)
+}
+
+@Test func reportsProgressForLocalCopies() throws {
+    let s = try Sandbox()
+    try s.file("src/a.bin", String(repeating: "a", count: 1000))
+    try s.file("src/sub/b.bin", String(repeating: "b", count: 500))
+    _ = try s.dir("src/empty")
+    let dst = try s.dir("dst")
+    let progress = TransferProgress()
+    let errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [s.root.appendingPathComponent("src")], destination: dst),
+                                    policy: .skip, progress: progress)
+    #expect(errors.isEmpty)
+    #expect(progress.snapshot.totalBytes == 1500 && progress.snapshot.doneBytes == 1500)
+    #expect(s.read("dst/src/sub/b.bin")?.count == 500)
+    #expect(s.exists("dst/src/empty"))
+
+    // Copying again with "skip" moves nothing but still completes the bar.
+    let again = TransferProgress()
+    Transfers.transfer(.copy, plan: try Transfers.plan(sources: [s.root.appendingPathComponent("src")], destination: dst),
+                       policy: .skip, progress: again)
+    #expect(again.snapshot.totalBytes == 1500 && again.snapshot.doneBytes == 1500)
+}
+
+@Test func localMoveOnSameVolumeIsARename() throws {
+    let s = try Sandbox()
+    try s.file("src/big.bin", String(repeating: "x", count: 4000))
+    let progress = TransferProgress()
+    Transfers.transfer(.move, plan: try Transfers.plan(sources: [s.root.appendingPathComponent("src")], destination: try s.dir("dst")),
+                       policy: .skip, progress: progress)
+    #expect(s.exists("dst/src/big.bin") && !s.exists("src"))
+    #expect(progress.snapshot.doneBytes == 4000)
 }

@@ -87,8 +87,11 @@ func remoteRoundTrip() throws {
 
     // Upload a folder (new target).
     let up = s.root.appendingPathComponent("up")
-    var errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [up], destination: remoteRoot), policy: .skip)
+    let uploadProgress = TransferProgress()
+    var errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [up], destination: remoteRoot), policy: .skip,
+                                    progress: uploadProgress)
     #expect(errors.isEmpty, "\(errors)")
+    #expect(uploadProgress.snapshot.totalBytes == 3 && uploadProgress.snapshot.doneBytes == 3)
     let listed = try SFTP.list(remoteRoot.child("up"), showHidden: true).map(\.name).sorted()
     #expect(listed == ["..", "a.txt", "sp ace 'q' & co.txt", "sub"])
 
@@ -109,7 +112,10 @@ func remoteRoundTrip() throws {
     #expect(s.read("down/up/sub/c.txt") == "C")
 
     // Remote → remote on the same host: move is a rename; copy relays through this Mac.
-    errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [remoteRoot.child("up")], destination: remoteRoot.child("x")), policy: .skip)
+    let relayProgress = TransferProgress()
+    errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [remoteRoot.child("up")], destination: remoteRoot.child("x")),
+                                policy: .skip, progress: relayProgress)
+    #expect(relayProgress.snapshot.totalBytes == 8 && relayProgress.snapshot.doneBytes == 8) // 4 bytes, relayed twice
     #expect(errors.isEmpty, "\(errors)")
     #expect(try SFTP.item(at: remoteRoot.child("x/up/sub/b.txt")) != nil)
     errors = Transfers.transfer(.move, plan: try Transfers.plan(sources: [remoteRoot.child("up")], destination: remoteRoot.child("x/y")), policy: .skip)
@@ -135,4 +141,18 @@ func remoteRoundTrip() throws {
     // Delete is permanent and recursive.
     #expect(Transfers.delete([remoteRoot.child("x")]).isEmpty)
     #expect(try SFTP.item(at: remoteRoot.child("x")) == nil)
+}
+
+@Test func parsesBatchedListingsOfSeveralFolders() {
+    let root = URL.remote(host: "h", path: "/data")
+    let output = """
+        sftp> ls -lan "/data"
+        drwxr-xr-x    ? 1000     1000           40 Dec  1 09:15 /data/a
+        -rw-r--r--    ? 1000     1000           10 Dec  1 09:15 /data/top.txt
+        sftp> ls -lan "/data/a"
+        -rw-r--r--    ? 1000     1000           20 Dec  1 09:15 /data/a/inner.txt
+        """
+    let items = SFTPListing.parse(output, in: root)
+    #expect(items.map(\.url.remotePath) == ["/data/a", "/data/top.txt", "/data/a/inner.txt"])
+    #expect(items[2].name == "inner.txt" && items[2].size == 20)
 }

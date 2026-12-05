@@ -6,7 +6,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private let right: PanelController
     private(set) var active: PanelController
     private var inactive: PanelController { active === left ? right : left }
-    private var runningOperations = 0
+    /// Descriptions of running background work; the newest one is shown in the title bar.
+    private var activities: [(id: UUID, text: String)] = []
+    private let progressList = TransferProgressList()
     private var started = false
     /// Where each remote machine was last browsed this session, so reopening it returns there.
     private var lastRemoteDirectory: [String: URL] = [:]
@@ -83,7 +85,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         ])
 
         let content = NSView()
-        for v in [split, bar] {
+        for v in [split, progressList, bar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
@@ -91,7 +93,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             split.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
             split.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
             split.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
-            bar.topAnchor.constraint(equalTo: split.bottomAnchor, constant: 6),
+            progressList.topAnchor.constraint(equalTo: split.bottomAnchor),
+            progressList.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
+            progressList.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
+            bar.topAnchor.constraint(equalTo: progressList.bottomAnchor, constant: 6),
             bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
             bar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6),
@@ -153,7 +158,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     func windowDidBecomeKey(_ notification: Notification) {
         // Pick up changes made by other apps while we were in the background (local folders only: cheap).
-        guard started, runningOperations == 0 else { return }
+        guard started, activities.isEmpty else { return }
         for panel in [left, right] where !panel.directory.isRemote { panel.reload() }
     }
 
@@ -173,10 +178,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
                 panel.navigate(to: url)
             case .remote(let host):
                 if let last = lastRemoteDirectory[host] { panel.navigate(to: last); return }
-                beginActivity("Connecting to \(host) …")
+                let activity = beginActivity("Connecting to \(host) …")
                 Task {
                     let home = await Task.detached { Result { try SFTP.home(host: host) } }.value
-                    self.endActivity()
+                    self.endActivity(activity)
                     switch home {
                     case .success(let url): panel.navigate(to: url)
                     case .failure(let error): self.showError(error.localizedDescription)
@@ -225,14 +230,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
         Task {
             // Planning may need the network (does the target exist? what would be overwritten?).
-            beginActivity("Checking \(destination.displayPath) …")
+            let checking = beginActivity("Checking \(destination.displayPath) …")
             let prepared = await Task.detached {
                 Result { () throws -> ([(source: URL, target: URL)], [URL]) in
                     let plan = try Transfers.plan(sources: sources, destination: destination)
                     return (plan, try Transfers.conflicts(in: plan))
                 }
             }.value
-            endActivity()
+            endActivity(checking)
             guard case .success(let (plan, conflicts)) = prepared else {
                 if case .failure(let error) = prepared { showError(error.localizedDescription) }
                 return
@@ -245,8 +250,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             } else {
                 return
             }
-            run("\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …") {
-                Transfers.transfer(kind, plan: plan, policy: policy)
+            let progress = TransferProgress()
+            run("\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …", progress: progress) {
+                Transfers.transfer(kind, plan: plan, policy: policy, progress: progress)
             }
         }
     }
@@ -360,23 +366,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     // MARK: - Helpers
 
-    private func beginActivity(_ description: String) {
-        runningOperations += 1
+    private func beginActivity(_ description: String) -> UUID {
+        let id = UUID()
+        activities.append((id, description))
         window?.subtitle = description
+        return id
     }
 
-    private func endActivity() {
-        runningOperations -= 1
-        if runningOperations == 0 { window?.subtitle = "" }
+    private func endActivity(_ id: UUID) {
+        activities.removeAll { $0.id == id }
+        window?.subtitle = activities.last?.text ?? ""
     }
 
     /// Runs a file operation off the main thread, then refreshes both panels and reports errors.
-    /// `focus` puts the active panel's cursor on that name afterwards.
-    private func run(_ description: String, focus: String? = nil, _ work: @escaping @Sendable () -> [TransferError]) {
-        beginActivity(description)
+    /// `focus` puts the active panel's cursor on that name afterwards; `progress` shows a progress bar.
+    private func run(_ description: String, focus: String? = nil, progress: TransferProgress? = nil,
+                     _ work: @escaping @Sendable () -> [TransferError]) {
+        let activity = beginActivity(description)
+        let row = progress.map { progressList.add(title: description, progress: $0) }
         Task {
             let errors = await Task.detached(priority: .userInitiated, operation: work).value
-            endActivity()
+            endActivity(activity)
+            if let row { progressList.finish(row) }
             left.clearMarks()
             right.clearMarks()
             active.reload(focus: focus)
@@ -391,8 +402,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("TotalishCommander-view/\(UUID().uuidString)")
         let local = folder.appendingPathComponent(item.name)
-        beginActivity("Downloading \(item.name) …")
-        defer { endActivity() }
+        let activity = beginActivity("Downloading \(item.name) …")
+        defer { endActivity(activity) }
         try await Task.detached {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try SFTP.download(item.url, to: local)

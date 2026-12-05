@@ -1,12 +1,18 @@
 import Foundation
 
 /// Copy/move between any two locations: local ↔ local, local ↔ remote and remote ↔ remote.
-/// Purely local work is delegated to `FileOperations`. Everything else follows the same rules:
-/// existing folders are merged, existing files are overwritten or skipped per `ConflictPolicy`.
-/// All calls block (network): run them off the main thread.
+/// Existing folders are merged, existing files are overwritten or skipped per `ConflictPolicy`.
+/// Every source tree is listed once up front, which gives the byte total for `TransferProgress`;
+/// files are then copied one by one (batched per sftp session) so progress can follow along.
+/// All calls block (disk and network): run them off the main thread.
 public enum Transfers {
-    /// Same semantics as `FileOperations.plan`, for local or remote destinations.
-    public static func plan(sources: [URL], destination: URL) throws -> [(source: URL, target: URL)] {
+    public typealias Plan = [(source: URL, target: URL)]
+
+    /// Resolves where each source ends up.
+    /// - If `destination` is an existing directory, sources go inside it under their own names.
+    /// - Otherwise a single source is copied/moved to exactly `destination` (copy-as / rename).
+    /// - Multiple sources with a non-existing destination: the destination directory is created.
+    public static func plan(sources: [URL], destination: URL) throws -> Plan {
         let destinationIsDirectory = try isDirectory(destination)
         if sources.count > 1 || destinationIsDirectory {
             return sources.map { ($0, destination.child($0.lastPathComponent)) }
@@ -14,8 +20,8 @@ public enum Transfers {
         return sources.map { ($0, destination) }
     }
 
-    public static func conflicts(in plan: [(source: URL, target: URL)]) throws -> [URL] {
-        if isLocal(plan) { return FileOperations.conflicts(in: plan) }
+    /// Targets that already exist and would be overwritten (directories merge, so they are not conflicts by themselves).
+    public static func conflicts(in plan: Plan) throws -> [URL] {
         var result: [URL] = []
         for (source, target) in plan {
             guard let sourceItem = try item(at: source) else { continue }
@@ -27,7 +33,7 @@ public enum Transfers {
     private static func collectConflicts(_ source: FileItem, target: URL, into result: inout [URL]) throws {
         guard let existing = try item(at: target) else { return }
         if source.isDirectory && existing.isDirectory {
-            for child in try children(of: source.url) {
+            for child in try liveChildren(of: source.url) {
                 try collectConflicts(child, target: target.child(child.name), into: &result)
             }
         } else {
@@ -35,10 +41,10 @@ public enum Transfers {
         }
     }
 
+    /// Executes a copy or move. Continues after per-item failures and returns them.
     @discardableResult
-    public static func transfer(_ kind: TransferKind, plan: [(source: URL, target: URL)], policy: ConflictPolicy) -> [TransferError] {
-        if isLocal(plan) { return FileOperations.transfer(kind, plan: plan, policy: policy) }
-
+    public static func transfer(_ kind: TransferKind, plan: Plan, policy: ConflictPolicy,
+                                progress: TransferProgress = TransferProgress()) -> [TransferError] {
         var errors: [TransferError] = []
         if plan.count > 1, let dir = plan.first?.target.parentDirectory {
             do {
@@ -47,26 +53,45 @@ public enum Transfers {
                 return [TransferError(source: dir, message: error.localizedDescription)]
             }
         }
+
+        // Inventory first, so the total is known before any bytes move.
+        var jobs: [(tree: Tree, target: URL, weight: Int64)] = []
         for (source, target) in plan {
             do {
-                guard let sourceItem = try item(at: source) else {
+                guard let root = try item(at: source) else {
                     errors.append(TransferError(source: source, message: "No longer exists."))
                     continue
                 }
-                try transferItem(kind, sourceItem, target: target, policy: policy, errors: &errors)
+                let tree = try Tree(root: root)
+                // Remote → remote copies pass through this Mac: every byte travels twice.
+                let weight: Int64 = source.isRemote && target.isRemote && !canRename(source, to: target, kind) ? 2 : 1
+                progress.addTotal(tree.size(of: root) * weight)
+                jobs.append((tree, target, weight))
             } catch {
                 errors.append(TransferError(source: source, message: error.localizedDescription))
+            }
+        }
+
+        let poller = ProgressPoller(progress)
+        defer { poller.stop() }
+        for job in jobs {
+            do {
+                try transferItem(kind, job.tree.root, in: job.tree, to: job.target, policy: policy,
+                                 weight: job.weight, progress: progress, errors: &errors)
+            } catch {
+                errors.append(TransferError(source: job.tree.root.url, message: error.localizedDescription))
             }
         }
         return errors
     }
 
-    private static func transferItem(_ kind: TransferKind, _ source: FileItem, target: URL, policy: ConflictPolicy,
+    private static func transferItem(_ kind: TransferKind, _ source: FileItem, in tree: Tree, to target: URL,
+                                     policy: ConflictPolicy, weight: Int64, progress: TransferProgress,
                                      errors: inout [TransferError]) throws {
         let src = source.url
         if src.isSameMachine(as: target) {
-            if src.path == target.path { throw SFTPError(message: "Source and target are the same.") }
-            if source.isDirectory && target.path.hasPrefix(src.path + "/") {
+            if path(src) == path(target) { throw SFTPError(message: "Source and target are the same.") }
+            if source.isDirectory && path(target).hasPrefix(path(src) + "/") {
                 throw SFTPError(message: "Cannot copy or move a folder into itself.")
             }
         }
@@ -74,60 +99,137 @@ public enum Transfers {
         if let existing = try item(at: target) {
             if source.isDirectory && existing.isDirectory {
                 // Merge: transfer children one by one, collecting per-item errors.
-                for child in try children(of: src) {
+                for child in tree.children(of: src) {
                     do {
-                        try transferItem(kind, child, target: target.child(child.name), policy: policy, errors: &errors)
+                        try transferItem(kind, child, in: tree, to: target.child(child.name), policy: policy,
+                                         weight: weight, progress: progress, errors: &errors)
                     } catch {
                         errors.append(TransferError(source: child.url, message: error.localizedDescription))
                     }
                 }
-                if kind == .move, try children(of: src).isEmpty { try remove(src, isDirectory: true) }
+                if kind == .move, try liveChildren(of: src).isEmpty { try remove(src, isDirectory: true) }
                 return
             }
-            if policy == .skip { return }
+            if policy == .skip {
+                progress.skip(tree.size(of: source) * weight)
+                return
+            }
             if existing.isDirectory != source.isDirectory {
                 throw SFTPError(message: "\(target.displayPath) exists and is a \(existing.isDirectory ? "folder" : "file").")
             }
             try remove(target, isDirectory: false)
         }
 
-        if kind == .move && src.isSameMachine(as: target) {
+        if canRename(src, to: target, kind) {
             try rename(src, to: target)
+            progress.skip(tree.size(of: source) * weight)
             return
         }
-        try copyFresh(src, to: target)
+        try copyFresh(source, in: tree, to: target, progress: progress)
         if kind == .move { try remove(src, isDirectory: source.isDirectory) }
     }
 
     /// Copies to a target that doesn't exist yet.
-    private static func copyFresh(_ source: URL, to target: URL) throws {
-        switch (source.isRemote, target.isRemote) {
-        case (false, false): try FileManager.default.copyItem(at: source, to: target)
-        case (false, true): try SFTP.upload(source, to: target)
-        case (true, false): try SFTP.download(source, to: target)
+    private static func copyFresh(_ source: FileItem, in tree: Tree, to target: URL, progress: TransferProgress) throws {
+        let fm = FileManager.default
+        let (dirs, files) = tree.layout(source, at: target)
+        switch (source.url.isRemote, target.isRemote) {
+        case (false, false):
+            for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            for file in files {
+                progress.begin(file.to.lastPathComponent, target: file.to, size: file.size)
+                try fm.copyItem(at: file.from, to: file.to)
+                progress.finish()
+            }
+        case (false, true):
+            try SFTP.upload(files, creating: dirs, host: target.host!, progress: progress)
+        case (true, false):
+            for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            try SFTP.download(files, host: source.url.host!, progress: progress)
         case (true, true):
             // Relay through this Mac: the two machines may not be able to reach each other directly.
-            let staging = FileManager.default.temporaryDirectory.appendingPathComponent("tc-relay-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: staging) }
-            let local = staging.appendingPathComponent(source.lastPathComponent)
-            try SFTP.download(source, to: local)
-            try SFTP.upload(local, to: target)
+            let staging = fm.temporaryDirectory.appendingPathComponent("tc-relay-\(UUID().uuidString)")
+            defer { try? fm.removeItem(at: staging) }
+            let (stagedDirs, staged) = tree.layout(source, at: staging.appendingPathComponent(source.name))
+            for dir in [staging] + stagedDirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            try SFTP.download(staged, host: source.url.host!, progress: progress)
+            let uploads = zip(staged, files).map { FileCopy(from: $0.to, to: $1.to, size: $0.size) }
+            try SFTP.upload(uploads, creating: dirs, host: target.host!, progress: progress)
         }
     }
 
     // MARK: - Location-agnostic primitives
 
-    private static func isLocal(_ plan: [(source: URL, target: URL)]) -> Bool {
-        plan.allSatisfy { !$0.source.isRemote && !$0.target.isRemote }
+    /// A source item and everything below it, listed once.
+    struct Tree {
+        let root: FileItem
+        private let byParent: [String: [FileItem]]
+
+        init(root: FileItem) throws {
+            self.root = root
+            guard root.isDirectory else {
+                byParent = [:]
+                return
+            }
+            let entries = root.url.isRemote ? try SFTP.listTree(root.url) : try Transfers.localTree(root.url)
+            byParent = Dictionary(grouping: entries) { path($0.url.parentDirectory ?? $0.url) }
+        }
+
+        func children(of url: URL) -> [FileItem] { byParent[path(url)] ?? [] }
+
+        func size(of item: FileItem) -> Int64 {
+            item.isDirectory ? children(of: item.url).reduce(0) { $0 + size(of: $1) } : item.size
+        }
+
+        /// Folders to create (parents first) and files to copy when `item` is copied to `target`.
+        func layout(_ item: FileItem, at target: URL) -> (dirs: [URL], files: [FileCopy]) {
+            guard item.isDirectory else { return ([], [FileCopy(from: item.url, to: target, size: item.size)]) }
+            var dirs = [target], files: [FileCopy] = []
+            for child in children(of: item.url) {
+                let sub = layout(child, at: target.child(child.name))
+                dirs += sub.dirs
+                files += sub.files
+            }
+            return (dirs, files)
+        }
+    }
+
+    static func localTree(_ dir: URL) throws -> [FileItem] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard let walker = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: keys) else {
+            throw SFTPError(message: "Cannot read \(dir.path)")
+        }
+        return walker.compactMap { element in
+            guard let url = element as? URL, let v = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+            let isLink = v.isSymbolicLink ?? false
+            return FileItem(url: url, name: url.lastPathComponent, isDirectory: (v.isDirectory ?? false) && !isLink,
+                            isHidden: false, size: Int64(v.fileSize ?? 0), modified: nil, isSymlink: isLink)
+        }
+    }
+
+    /// Comparable path for either kind of URL.
+    static func path(_ url: URL) -> String {
+        url.isRemote ? url.remotePath : url.standardizedFileURL.path
+    }
+
+    /// Moves within one machine (and, locally, one volume) are renames: instant, nothing to copy.
+    private static func canRename(_ source: URL, to target: URL, _ kind: TransferKind) -> Bool {
+        guard kind == .move, source.isSameMachine(as: target) else { return false }
+        if source.isRemote { return true }
+        let key: Set<URLResourceKey> = [.volumeIdentifierKey]
+        let a = try? source.resourceValues(forKeys: key).volumeIdentifier
+        let b = try? (target.parentDirectory ?? target).resourceValues(forKeys: key).volumeIdentifier
+        return a != nil && a?.isEqual(b) == true
     }
 
     static func item(at url: URL) throws -> FileItem? {
         if url.isRemote { return try SFTP.item(at: url) }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return nil }
-        return FileItem(url: url, name: url.lastPathComponent, isDirectory: isDir.boolValue,
-                        isHidden: false, size: 0, modified: nil)
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard FileManager.default.fileExists(atPath: url.path) || (try? url.resourceValues(forKeys: keys).isSymbolicLink) == true,
+              let v = try? url.resourceValues(forKeys: keys) else { return nil }
+        let isLink = v.isSymbolicLink ?? false
+        return FileItem(url: url, name: url.lastPathComponent, isDirectory: (v.isDirectory ?? false) && !isLink,
+                        isHidden: false, size: Int64(v.fileSize ?? 0), modified: nil, isSymlink: isLink)
     }
 
     static func isDirectory(_ url: URL) throws -> Bool {
@@ -135,7 +237,7 @@ public enum Transfers {
         return FileOperations.isDirectory(url)
     }
 
-    private static func children(of url: URL) throws -> [FileItem] {
+    private static func liveChildren(of url: URL) throws -> [FileItem] {
         let items = url.isRemote ? try SFTP.list(url, showHidden: true) : try DirectoryLister.list(url, showHidden: true)
         return items.filter { !$0.isParentLink }
     }
