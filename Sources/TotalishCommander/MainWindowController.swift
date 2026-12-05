@@ -45,6 +45,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         window.title = "TotalishCommander"
         window.minSize = NSSize(width: 720, height: 400)
         window.backgroundColor = Theme.chrome
+        window.titlebarAppearsTransparent = true // chrome runs up through the title bar
         window.appearance = NSAppearance(named: .aqua) // fixed retro palette, independent of dark mode
         window.setFrameAutosaveName("MainWindow")
         if !window.setFrameUsingName("MainWindow") { window.center() }
@@ -74,7 +75,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let split = NSStackView(views: [left.view, right.view])
         split.orientation = .horizontal
         split.distribution = .fillEqually
-        split.spacing = 6
+        split.spacing = 8
 
         let bar = FunctionKeyBar(items: [
             ("F3", "View", #selector(toggleQuickLook(_:))),
@@ -82,7 +83,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             ("F5", "Copy", #selector(copyFiles(_:))),
             ("F6", "Move", #selector(moveFiles(_:))),
             ("⇧F6", "Rename", #selector(renameFile(_:))),
-            ("F7", "NewFolder", #selector(makeDirectory(_:))),
+            ("F7", "New Folder", #selector(makeDirectory(_:))),
             ("F8", "Delete", #selector(deleteFiles(_:))),
             ("⌥F1", "Left", #selector(chooseLeftLocation(_:))),
             ("⌥F2", "Right", #selector(chooseRightLocation(_:))),
@@ -94,16 +95,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             content.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            split.topAnchor.constraint(equalTo: content.topAnchor, constant: 6),
-            split.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
-            split.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
+            split.topAnchor.constraint(equalTo: content.topAnchor, constant: 2),
+            split.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
+            split.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
             progressList.topAnchor.constraint(equalTo: split.bottomAnchor),
-            progressList.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
-            progressList.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
-            bar.topAnchor.constraint(equalTo: progressList.bottomAnchor, constant: 6),
-            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 6),
-            bar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
-            bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -6),
+            progressList.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
+            progressList.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            bar.topAnchor.constraint(equalTo: progressList.bottomAnchor, constant: 8),
+            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
+            bar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
         ])
         window.contentView = content
     }

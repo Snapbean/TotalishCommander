@@ -7,10 +7,12 @@ final class FunctionKeyBar: NSView {
         let stack = NSStackView()
         stack.orientation = .horizontal
         stack.distribution = .fillEqually
-        stack.spacing = 4
+        stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         for item in items {
-            stack.addArrangedSubview(FunctionKeyButton(key: item.key, title: item.title, action: item.action))
+            let button = FunctionKeyButton(key: item.key, title: item.title, action: item.action)
+            stack.addArrangedSubview(button)
+            button.heightAnchor.constraint(equalTo: stack.heightAnchor).isActive = true
         }
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -18,7 +20,7 @@ final class FunctionKeyBar: NSView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            heightAnchor.constraint(equalToConstant: 24),
+            heightAnchor.constraint(equalToConstant: 26),
         ])
     }
 
@@ -41,13 +43,12 @@ private final class FunctionKeyButton: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Raised, slightly bevelled key cap.
+        // Flat key cap.
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
-        let pressed = isHighlighted
-        NSGradient(starting: Theme.rgb(pressed ? 0xC9C4B9 : 0xF4F2EC),
-                   ending: Theme.rgb(pressed ? 0xDAD6CC : 0xDCD8CE))?.draw(in: path, angle: -90)
-        Theme.chromeDark.setStroke()
+        let path = NSBezierPath(roundedRect: rect, xRadius: Theme.cornerRadius, yRadius: Theme.cornerRadius)
+        (isHighlighted ? Theme.keyPressed : Theme.panelBackground).setFill()
+        path.fill()
+        Theme.border.setStroke()
         path.lineWidth = 1
         path.stroke()
         super.draw(dirtyRect)

@@ -81,7 +81,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             col.title = title
             col.width = width
             col.minWidth = 40
-            col.headerCell.alignment = align
+            let headerCell = ColumnHeaderCell(textCell: title)
+            headerCell.alignment = align
+            col.headerCell = headerCell
             col.resizingMask = id == "name" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
             // Size and date are most useful largest/newest first.
             col.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: id == "name" || id == "ext")
@@ -89,8 +91,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
         table.sortDescriptors = [NSSortDescriptor(key: sortOrder.key.rawValue, ascending: sortOrder.ascending)]
         table.style = .plain
-        table.rowHeight = 20
-        table.intercellSpacing = NSSize(width: 6, height: 0)
+        table.rowHeight = 22
+        table.intercellSpacing = NSSize(width: 12, height: 0)
+        table.headerView?.frame.size.height = 26
         table.backgroundColor = Theme.panelBackground
         table.gridStyleMask = []
         table.allowsMultipleSelection = false
@@ -110,32 +113,41 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         scroll.drawsBackground = true
         scroll.backgroundColor = Theme.panelBackground
 
-        let frame = NSBox()
-        frame.boxType = .custom
-        frame.borderColor = Theme.chromeDark
-        frame.borderWidth = 1
-        frame.cornerRadius = 3
-        frame.contentViewMargins = .zero
-        frame.contentView = scroll
+        // Header and file list share one rounded card.
+        let frame = NSView()
+        frame.wantsLayer = true
+        frame.layer?.backgroundColor = Theme.panelBackground.cgColor
+        frame.layer?.borderColor = Theme.border.cgColor
+        frame.layer?.borderWidth = 1
+        frame.layer?.cornerRadius = Theme.cornerRadius
+        frame.layer?.masksToBounds = true
+        for v in [header, scroll] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            frame.addSubview(v)
+        }
 
         status.font = Theme.smallFont
-        status.textColor = Theme.text
+        status.textColor = Theme.dimText
         status.lineBreakMode = .byTruncatingTail
 
-        for v in [header, frame, status] as [NSView] {
+        for v in [frame, status] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            frame.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 3),
+            header.topAnchor.constraint(equalTo: frame.topAnchor),
+            header.leadingAnchor.constraint(equalTo: frame.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: frame.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: frame.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: frame.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: frame.bottomAnchor),
+            frame.topAnchor.constraint(equalTo: root.topAnchor),
             frame.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             frame.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            status.topAnchor.constraint(equalTo: frame.bottomAnchor, constant: 4),
-            status.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 4),
-            status.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -4),
+            status.topAnchor.constraint(equalTo: frame.bottomAnchor, constant: 6),
+            status.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            status.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         view = root
@@ -364,7 +376,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         default:
             break
         }
-        cell.isDimmed = item.isHidden || id.rawValue == "date"
+        cell.isDimmed = item.isHidden || id.rawValue == "date" || (id.rawValue == "size" && item.isDirectory)
         cell.isMarked = marked.contains(item.url)
         return cell
     }

@@ -144,7 +144,7 @@ final class TransferProgressRow: NSView {
     }
 }
 
-/// Flat, bordered bar filled with the header's navy gradient.
+/// Flat, bordered bar filled with the cursor's navy.
 final class RetroProgressBar: NSView {
     var fraction: Double = 0 {
         didSet { if fraction != oldValue { needsDisplay = true } }
@@ -157,9 +157,10 @@ final class RetroProgressBar: NSView {
         let width = (bounds.width - 4) * CGFloat(fraction)
         if width > 0 {
             let fill = NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: width, height: bounds.height - 4), xRadius: 1, yRadius: 1)
-            NSGradient(starting: Theme.headerActiveTop, ending: Theme.headerActiveBottom)?.draw(in: fill, angle: -90)
+            Theme.cursor.setFill()
+            fill.fill()
         }
-        Theme.chromeDark.setStroke()
+        Theme.border.setStroke()
         frame.lineWidth = 1
         frame.stroke()
     }

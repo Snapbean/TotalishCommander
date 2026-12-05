@@ -60,20 +60,43 @@ final class FileTableView: NSTableView {
     }
 }
 
-/// Draws the TC-style cursor bar: solid navy in the active panel, an outline in the inactive one.
+/// Draws the TC-style cursor bar: solid navy in the active panel, a pale tint in the inactive one.
 final class CursorRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 1, dy: 0.5)
-        if isEmphasized {
-            Theme.cursor.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
-        } else {
-            Theme.cursor.withAlphaComponent(0.7).setStroke()
-            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 3, yRadius: 3)
-            path.lineWidth = 1.5
-            path.setLineDash([3, 2], count: 2, phase: 0)
-            path.stroke()
+        (isEmphasized ? Theme.cursor : Theme.cursorInactive).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 0), xRadius: 4, yRadius: 4).fill()
+    }
+}
+
+/// Column header drawn in the panel's own style: small monospaced capitals, with an arrow on the sorted column.
+final class ColumnHeaderCell: NSTableHeaderCell {
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        Theme.panelBackground.setFill()
+        cellFrame.fill()
+        Theme.border.setFill()
+        NSRect(x: cellFrame.minX, y: cellFrame.maxY - 1, width: cellFrame.width, height: 1).fill()
+
+        var title = stringValue.uppercased()
+        var color = Theme.dimText
+        if let table = (controlView as? NSTableHeaderView)?.tableView,
+           let column = table.tableColumns.first(where: { $0.headerCell === self }),
+           let sort = table.sortDescriptors.first, sort.key == column.identifier.rawValue {
+            title += sort.ascending ? " ▲" : " ▼"
+            color = Theme.text
         }
+        let style = NSMutableParagraphStyle()
+        style.alignment = alignment
+        style.lineBreakMode = .byClipping
+        let text = NSAttributedString(string: title, attributes: [
+            .font: Theme.columnHeaderFont, .foregroundColor: color, .kern: 0.8, .paragraphStyle: style,
+        ])
+        let height = text.size().height
+        text.draw(in: NSRect(x: cellFrame.minX + 8, y: cellFrame.midY - height / 2,
+                             width: cellFrame.width - 16, height: height))
+    }
+
+    override func highlight(_ flag: Bool, withFrame cellFrame: NSRect, in controlView: NSView) {
+        draw(withFrame: cellFrame, in: controlView)
     }
 }
 
@@ -98,12 +121,12 @@ final class FileCellView: NSTableCellView {
     }
 }
 
-/// Path header above each panel; navy gradient when the panel is active.
+/// Path header at the top of each panel; navy when the panel is active.
 final class PanelHeaderView: NSView {
     let label = NSTextField(labelWithString: "")
     var isActive = false {
         didSet {
-            label.textColor = isActive ? .white : Theme.text
+            label.textColor = isActive ? .white : Theme.dimText
             needsDisplay = true
         }
     }
@@ -115,22 +138,17 @@ final class PanelHeaderView: NSView {
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            heightAnchor.constraint(equalToConstant: 24),
+            heightAnchor.constraint(equalToConstant: 28),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
-        if isActive {
-            NSGradient(starting: Theme.headerActiveTop, ending: Theme.headerActiveBottom)?.draw(in: path, angle: -90)
-        } else {
-            Theme.headerInactive.setFill()
-            path.fill()
-        }
+        (isActive ? Theme.cursor : Theme.headerInactive).setFill()
+        bounds.fill()
     }
 }

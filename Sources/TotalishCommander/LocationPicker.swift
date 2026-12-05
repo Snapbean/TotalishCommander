@@ -179,6 +179,6 @@ private final class AlwaysActiveCursorRowView: NSTableRowView {
 
     override func drawSelection(in dirtyRect: NSRect) {
         Theme.cursor.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: 3, yRadius: 3).fill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 0), xRadius: 4, yRadius: 4).fill()
     }
 }
