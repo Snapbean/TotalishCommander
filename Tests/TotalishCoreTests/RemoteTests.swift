@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import TotalishCore
+
+@Test func parsesLocations() {
+    let local = URL(fileURLWithPath: "/Users/mira/dev")
+    let remote = URL.remote(host: "workserver", path: "/home/mira")
+
+    #expect(Location.parse("workserver:/srv/data", relativeTo: local) == .remote(host: "workserver", path: "/srv/data"))
+    #expect(Location.parse("workserver:", relativeTo: local) == .remote(host: "workserver", path: "/"))
+    #expect(Location.parse("../x", relativeTo: remote) == .remote(host: "workserver", path: "/home/x"))
+    #expect(Location.parse("/etc", relativeTo: remote) == .remote(host: "workserver", path: "/etc"))
+    #expect(Location.parse("sub", relativeTo: local).path == "/Users/mira/dev/sub")
+    #expect(Location.parse("/tmp", relativeTo: local).isRemote == false)
+    // A drive letter is not a host.
+    #expect(Location.parse("C:/x", relativeTo: local).isRemote == false)
+}
+
+@Test func remoteURLHelpers() {
+    let url = URL.remote(host: "win11-parallels", path: "/C:/Users/mira/My Files")
+    #expect(url.remotePath == "/C:/Users/mira/My Files")
+    #expect(url.displayPath == "win11-parallels:/C:/Users/mira/My Files")
+    #expect(url.parentDirectory == .remote(host: "win11-parallels", path: "/C:/Users/mira"))
+    #expect(URL.remote(host: "h", path: "/").parentDirectory == nil)
+    #expect(url.child("a b.txt").remotePath == "/C:/Users/mira/My Files/a b.txt")
+    #expect(url.isSameMachine(as: .remote(host: "win11-parallels", path: "/")))
+    #expect(!url.isSameMachine(as: .remote(host: "workserver", path: "/")))
+    #expect(!url.isSameMachine(as: URL(fileURLWithPath: "/")))
+}
+
+@Test func parsesSFTPListing() throws {
+    let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 23)))
+    let dir = URL.remote(host: "workserver", path: "/home/mira")
+    let output = """
+        sftp> ls -lan "/home/mira"
+        drwx--x---    ? 1000     1000         2174 Dec  5 22:56 /home/mira/.
+        drwxr-xr-x    ? 0        0              8 Nov  1 10:00 /home/mira/..
+        -rw-r--r--    ? 1000     1000          807 Jan 10  2025 /home/mira/.bashrc
+        drwxr-xr-x    ? 1000     1000           40 Dec  1 09:15 /home/mira/My Projects
+        -rw-r--r--    ? 1000     1000     12345678 Dec 24 18:00 /home/mira/old-xmas.mov
+        lrwxrwxrwx    ? 1000     1000           11 Jun  3 08:00 /home/mira/data -> /mnt/data
+        """
+    let items = SFTPListing.parse(output, in: dir, now: now)
+    #expect(items.map(\.name) == [".bashrc", "My Projects", "old-xmas.mov", "data"])
+    #expect(items[0].isHidden && !items[0].isDirectory && items[0].size == 807)
+    #expect(items[1].isDirectory && items[1].url == .remote(host: "workserver", path: "/home/mira/My Projects"))
+    #expect(items[3].isSymlink && !items[3].isDirectory)
+
+    let cal = Calendar.current
+    #expect(cal.component(.year, from: items[0].modified!) == 2025)
+    // "Dec 24 18:00" would be in the future for 2026 → it's from 2025.
+    #expect(cal.component(.year, from: items[2].modified!) == 2025)
+    #expect(cal.component(.year, from: items[1].modified!) == 2026)
+}
+
+@Test func quotesSFTPPaths() {
+    #expect(SFTP.quote(#"/a b/"q"\x"#) == #""/a b/\"q\"\\x""#)
+}
+
+@Test func parsesTailscaleStatus() throws {
+    let json = """
+        {"Self": {"HostName": "studio-mac", "DNSName": "studio-mac.ts.net.", "OS": "macOS", "Online": true},
+         "Peer": {
+           "a": {"HostName": "Workserver", "DNSName": "workserver.tail.ts.net.", "OS": "linux", "Online": true},
+           "b": {"HostName": "linuxpc", "DNSName": "linuxpc.tail.ts.net.", "OS": "linux", "Online": false},
+           "c": {"HostName": "localhost", "DNSName": "iphone181.tail.ts.net.", "OS": "iOS", "Online": true},
+           "d": {"HostName": "Mira’s MacBook Pro", "DNSName": "miras-macbook-pro-1.tail.ts.net.", "OS": "macOS", "Online": true}
+         }}
+        """
+    let peers = try Tailscale.parse(Data(json.utf8))
+    #expect(peers.map(\.host) == ["miras-macbook-pro-1", "workserver", "linuxpc"])
+    #expect(peers[0].name == "Mira’s MacBook Pro" && peers[2].online == false)
+}
+
+/// End-to-end against a real machine. Opt-in: `TC_REMOTE_TEST_HOST=workserver swift test`
+/// (Windows: also set `TC_REMOTE_TEST_DIR=/C:/Users/<you>/AppData/Local/Temp`).
+/// Works only inside a fresh folder under that directory (default /tmp) and removes it afterwards.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"] != nil))
+func remoteRoundTrip() throws {
+    let host = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"]!
+    let s = try Sandbox()
+    try s.file("up/a.txt", "A"); try s.file("up/sub/b.txt", "B"); try s.file("up/sp ace 'q' & co.txt", "Q")
+    let base = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_DIR"] ?? "/tmp"
+    let remoteRoot = URL.remote(host: host, path: "\(base)/tc-test-\(UUID().uuidString)")
+    try SFTP.makeDirectory(remoteRoot.child("x/y"))
+    defer { try? SFTP.remove(remoteRoot, isDirectory: true) }
+
+    // Upload a folder (new target).
+    let up = s.root.appendingPathComponent("up")
+    var errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [up], destination: remoteRoot), policy: .skip)
+    #expect(errors.isEmpty, "\(errors)")
+    let listed = try SFTP.list(remoteRoot.child("up"), showHidden: true).map(\.name).sorted()
+    #expect(listed == ["..", "a.txt", "sp ace 'q' & co.txt", "sub"])
+
+    // Upload again with a change: merge reports the conflicting file, skip keeps the old content.
+    try s.file("up/a.txt", "A2"); try s.file("up/sub/c.txt", "C")
+    let plan = try Transfers.plan(sources: [up], destination: remoteRoot)
+    #expect(try Transfers.conflicts(in: plan).map(\.lastPathComponent).sorted() == ["a.txt", "b.txt", "sp ace 'q' & co.txt"])
+    errors = Transfers.transfer(.copy, plan: plan, policy: .skip)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(try SFTP.item(at: remoteRoot.child("up/sub/c.txt")) != nil)
+    #expect(try SFTP.item(at: remoteRoot.child("up/up")) == nil) // merged, not nested
+
+    // Download with overwrite into an existing local folder.
+    let down = try s.dir("down"); try s.file("down/up/a.txt", "stale")
+    errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [remoteRoot.child("up")], destination: down), policy: .overwrite)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(s.read("down/up/a.txt") == "A")   // remote still has the skipped original
+    #expect(s.read("down/up/sub/c.txt") == "C")
+
+    // Remote → remote on the same host: move is a rename; copy relays through this Mac.
+    errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [remoteRoot.child("up")], destination: remoteRoot.child("x")), policy: .skip)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(try SFTP.item(at: remoteRoot.child("x/up/sub/b.txt")) != nil)
+    errors = Transfers.transfer(.move, plan: try Transfers.plan(sources: [remoteRoot.child("up")], destination: remoteRoot.child("x/y")), policy: .skip)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(try SFTP.item(at: remoteRoot.child("up")) == nil)
+    #expect(try SFTP.item(at: remoteRoot.child("x/y/up/a.txt")) != nil)
+
+    // Move remote → local removes the remote source.
+    errors = Transfers.transfer(.move, plan: try Transfers.plan(sources: [remoteRoot.child("x/y/up")], destination: s.root.appendingPathComponent("moved")), policy: .skip)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(s.read("moved/sub/b.txt") == "B")
+    #expect(try SFTP.item(at: remoteRoot.child("x/y/up")) == nil)
+
+    // F5 from a remote panel to a local one: the dialog pre-fills the local panel's path and resolves
+    // it against that panel. (Resolving it against the remote panel turned "/Users/…" into a remote path.)
+    let localPanel = try s.dir("target-panel")
+    let typed = Location.parse(localPanel.displayPath + "/", relativeTo: localPanel)
+    #expect(!typed.isRemote)
+    errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [remoteRoot.child("x")], destination: typed), policy: .skip)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(s.read("target-panel/x/up/sub/b.txt") == "B")
+
+    // Delete is permanent and recursive.
+    #expect(Transfers.delete([remoteRoot.child("x")]).isEmpty)
+    #expect(try SFTP.item(at: remoteRoot.child("x")) == nil)
+}

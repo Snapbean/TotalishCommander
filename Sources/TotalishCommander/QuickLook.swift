@@ -1,12 +1,22 @@
 import AppKit
 @preconcurrency import Quartz
+import TotalishCore
 
 /// F3: Quick Look the file under the cursor. The preview panel is ordered front without taking key
 /// focus, so arrow keys keep moving the cursor and the preview follows it.
+/// Remote files are downloaded first; while following the cursor only files up to
+/// `autoDownloadLimit` are fetched automatically.
 extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
-    private var previewURL: URL? {
+    private static let autoDownloadLimit: Int64 = 50 * 1024 * 1024
+
+    private var previewItem: FileItem? {
         guard let item = active.cursorItem, !item.isParentLink else { return nil }
-        return item.url
+        return item
+    }
+
+    private var previewURL: URL? {
+        guard let item = previewItem else { return nil }
+        return item.url.isRemote ? cachedLocalCopy(of: item) : item.url
     }
 
     private var isQuickLookVisible: Bool {
@@ -16,13 +26,26 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
     @objc func toggleQuickLook(_ sender: Any?) {
         if isQuickLookVisible {
             QLPreviewPanel.shared().orderOut(nil)
+        } else if let item = previewItem, item.url.isRemote, !item.isDirectory, previewURL == nil {
+            Task {
+                do {
+                    _ = try await localCopy(of: item)
+                    showQuickLook()
+                } catch {
+                    showError("Cannot download \(item.url.displayPath):\n\(error.localizedDescription)")
+                }
+            }
         } else if previewURL != nil {
-            let panel = QLPreviewPanel.shared()!
-            panel.updateController() // re-resolve the controller from the key window's responder chain
-            panel.orderFront(nil)
+            showQuickLook()
         } else {
             NSSound.beep()
         }
+    }
+
+    private func showQuickLook() {
+        let panel = QLPreviewPanel.shared()!
+        panel.updateController() // re-resolve the controller from the key window's responder chain
+        panel.orderFront(nil)
     }
 
     /// Escape closes the preview.
@@ -35,7 +58,14 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
     }
 
     func refreshQuickLook() {
-        if isQuickLookVisible { QLPreviewPanel.shared().reloadData() }
+        guard isQuickLookVisible else { return }
+        QLPreviewPanel.shared().reloadData()
+        guard let item = previewItem, item.url.isRemote, !item.isDirectory, previewURL == nil,
+              item.size <= Self.autoDownloadLimit else { return }
+        Task {
+            _ = try? await localCopy(of: item)
+            if previewItem == item { QLPreviewPanel.shared().reloadData() } // cursor may have moved on
+        }
     }
 
     // MARK: - Panel control (found via the responder chain)

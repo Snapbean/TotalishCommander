@@ -56,6 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(submenu: view, title: "View")
 
         let go = NSMenu(title: "Go")
+        go.addItem(item("Left Panel Location…", #selector(MainWindowController.chooseLeftLocation(_:)),
+                        fkey: NSF1FunctionKey, modifiers: .option))
+        go.addItem(item("Right Panel Location…", #selector(MainWindowController.chooseRightLocation(_:)),
+                        fkey: NSF2FunctionKey, modifiers: .option))
+        go.addItem(.separator())
         go.addItem(withTitle: "Go to Folder…", action: #selector(MainWindowController.goToFolder(_:)), keyEquivalent: "G")
         go.addItem(withTitle: "Home", action: #selector(MainWindowController.goHome(_:)), keyEquivalent: "H")
         go.addItem(withTitle: "Same Folder in Other Panel", action: #selector(MainWindowController.syncOtherPanel(_:)), keyEquivalent: "=")

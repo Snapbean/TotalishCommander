@@ -25,10 +25,12 @@ enum Dialogs {
         return field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func confirm(title: String, confirm: String) -> Bool {
+    static func confirm(title: String, message: String = "", confirm: String, destructive: Bool = false) -> Bool {
         let alert = NSAlert()
         alert.messageText = title
-        alert.addButton(withTitle: confirm)
+        alert.informativeText = message
+        if destructive { alert.alertStyle = .critical }
+        alert.addButton(withTitle: confirm).hasDestructiveAction = destructive
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }

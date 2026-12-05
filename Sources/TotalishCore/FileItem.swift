@@ -9,8 +9,11 @@ public struct FileItem: Equatable, Sendable {
     public let modified: Date?
     /// The synthetic ".." entry pointing to the parent directory.
     public let isParentLink: Bool
+    /// Remote symlinks: SFTP listings don't say whether the target is a directory.
+    public let isSymlink: Bool
 
-    public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?, isParentLink: Bool = false) {
+    public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?,
+                isParentLink: Bool = false, isSymlink: Bool = false) {
         self.url = url
         self.name = name
         self.isDirectory = isDirectory
@@ -18,6 +21,7 @@ public struct FileItem: Equatable, Sendable {
         self.size = size
         self.modified = modified
         self.isParentLink = isParentLink
+        self.isSymlink = isSymlink
     }
 
     /// Name without extension (directories keep their full name, like Total Commander).

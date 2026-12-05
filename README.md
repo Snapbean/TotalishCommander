@@ -30,15 +30,33 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F6 | Move to the other panel |
 | ⇧F6 | Rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
-| F8, ⌘⌫ | Move to Trash |
+| F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
+| ⌥F1 / ⌥F2 | Location menu for the left / right panel: This Mac, volumes, Tailscale machines |
 | ⌘R | Refresh |
 | ⌘⇧. | Show / hide hidden files |
-| ⌘⇧G | Go to folder (accepts `~`, relative paths and file paths) |
+| ⌘⇧G | Go to folder (accepts `~`, relative paths, file paths and `host:/path`) |
 | ⌘⇧H | Home |
 | ⌘= | Show the active panel's folder in the other panel |
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for existing
 files you choose Overwrite, Skip Existing or Cancel.
+
+## Remote machines (Tailscale)
+
+⌥F1 / ⌥F2 list the machines on your tailnet (`tailscale status`), online ones first. Picking one
+opens its home folder over SFTP using the system `ssh`, so your `~/.ssh/config`, keys, agent and
+Tailscale SSH apply. Requirement: `ssh <machine>` must work in Terminal **without a prompt**
+(key or Tailscale SSH auth, host key already accepted). Works with Linux, macOS (Remote Login on)
+and Windows (OpenSSH Server).
+
+- Browse, sort, mark as usual; Enter / F3 download a temporary copy to open / preview it.
+- F5 / F6 between any two panels: local ↔ remote and remote ↔ remote (relayed through this Mac).
+  Moving within one machine is a rename.
+- F7, ⇧F6 and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
+- F4 (edit) is local-only for now. Remote panels aren't restored at launch.
+
+Remote integration test (opt-in, works in a scratch folder under `/tmp`):
+`TC_REMOTE_TEST_HOST=workserver swift test --filter remoteRoundTrip`
 
 **Function keys:** on Mac keyboards, F5–F8 need `fn` unless *System Settings → Keyboard → Keyboard
 Shortcuts → Function Keys → Use F1, F2, etc. keys as standard function keys* is on.

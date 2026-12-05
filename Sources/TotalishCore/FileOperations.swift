@@ -15,6 +15,11 @@ public struct TransferError: Error, CustomStringConvertible {
     public let source: URL
     public let message: String
     public var description: String { "\(source.lastPathComponent): \(message)" }
+
+    public init(source: URL, message: String) {
+        self.source = source
+        self.message = message
+    }
 }
 
 public enum FileOperations {
@@ -119,12 +124,6 @@ public enum FileOperations {
                 return TransferError(source: url, message: error.localizedDescription)
             }
         }
-    }
-
-    public static func makeDirectory(named name: String, in directory: URL) throws -> URL {
-        let url = directory.appendingPathComponent(name)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
     }
 
     static func exists(_ url: URL) -> Bool {

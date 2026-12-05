@@ -1,5 +1,6 @@
 import AppKit
 import TotalishCore
+import UniformTypeIdentifiers
 
 @MainActor
 protocol PanelControllerDelegate: AnyObject {
@@ -9,6 +10,7 @@ protocol PanelControllerDelegate: AnyObject {
     func panelDidChangeDirectory(_ panel: PanelController)
     func panelDidChangeSort(_ panel: PanelController)
     func panelCursorDidMove(_ panel: PanelController)
+    func panelRequestsOpenRemoteFile(_ panel: PanelController, _ item: FileItem)
     func showError(_ message: String)
 }
 
@@ -141,33 +143,64 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
 
     // MARK: - Navigation
 
+    /// Bumped on every navigation so a slow remote listing can't overwrite a newer one.
+    private var loadGeneration = 0
+
     /// Loads `url`; the cursor lands on `focus` (by name) when given, otherwise on the first entry.
+    /// Local folders load synchronously (returns false on failure); remote ones load in the background.
     @discardableResult
     func navigate(to url: URL, focus: String? = nil) -> Bool {
+        loadGeneration += 1
+        if url.isRemote {
+            loadRemote(url, focus: focus, generation: loadGeneration)
+            return true
+        }
         let target = url.standardizedFileURL
-        let list: [FileItem]
         do {
-            list = try DirectoryLister.list(target, showHidden: showHidden, sort: sortOrder)
+            apply(try DirectoryLister.list(target, showHidden: showHidden, sort: sortOrder), at: target, focus: focus)
+            return true
         } catch {
             delegate?.showError("Cannot open \(target.path):\n\(error.localizedDescription)")
             return false
         }
+    }
+
+    private func loadRemote(_ target: URL, focus: String?, generation: Int) {
+        status.stringValue = "Loading \(target.displayPath) …"
+        let (hidden, sort) = (showHidden, sortOrder)
+        Task {
+            let result = await Task.detached { Result { try SFTP.list(target, showHidden: hidden, sort: sort) } }.value
+            guard generation == loadGeneration else { return } // superseded by a newer navigation
+            switch result {
+            case .success(let list):
+                apply(list, at: target, focus: focus)
+            case .failure(let error):
+                updateStatus()
+                delegate?.showError("Cannot open \(target.displayPath):\n\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func apply(_ list: [FileItem], at target: URL, focus: String?) {
         let changed = target != directory
         directory = target
         items = list
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
-        header.label.stringValue = directory.path
+        header.label.stringValue = directory.displayPath
         table.reloadData()
         let row = focus.flatMap { name in items.firstIndex { $0.name == name } } ?? 0
         table.moveCursor(to: row)
         updateStatus()
         if changed { delegate?.panelDidChangeDirectory(self) }
-        return true
     }
 
     /// Re-reads the current directory, keeping the cursor on the same file if it still exists.
     func reload(focus: String? = nil) {
         let name = focus ?? cursorItem?.name
+        if directory.isRemote {
+            navigate(to: directory, focus: name)
+            return
+        }
         if !navigate(to: directory, focus: name) {
             // Directory vanished: walk up until something can be listed.
             var url = directory.deletingLastPathComponent()
@@ -210,18 +243,35 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     }
 
     private func goUp() {
-        let parent = directory.deletingLastPathComponent()
-        guard parent.path != directory.path else { return }
+        guard let parent = directory.parentDirectory else { return }
         navigate(to: parent, focus: directory.lastPathComponent)
     }
 
     private func open(_ item: FileItem) {
         if item.isParentLink {
             goUp()
+        } else if item.url.isRemote {
+            openRemote(item)
         } else if item.isDirectory && !NSWorkspace.shared.isFilePackage(atPath: item.url.path) {
             navigate(to: item.url)
         } else {
             NSWorkspace.shared.open(item.url)
+        }
+    }
+
+    private func openRemote(_ item: FileItem) {
+        if item.isDirectory {
+            navigate(to: item.url)
+            return
+        }
+        guard item.isSymlink else {
+            delegate?.panelRequestsOpenRemoteFile(self, item)
+            return
+        }
+        // Symlinks: SFTP doesn't say what they point at, so ask the server.
+        Task {
+            let isDir = await Task.detached { (try? SFTP.isDirectory(item.url)) ?? false }.value
+            if isDir { navigate(to: item.url) } else { delegate?.panelRequestsOpenRemoteFile(self, item) }
         }
     }
 
@@ -295,7 +345,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
                 cell.imageView?.image = NSImage(systemSymbolName: "arrow.turn.left.up", accessibilityDescription: "Parent")
             } else {
                 tf.stringValue = item.isDirectory ? item.name : item.baseName
-                cell.imageView?.image = NSWorkspace.shared.icon(forFile: item.url.path)
+                cell.imageView?.image = Self.icon(for: item)
                 if item.isDirectory { tf.font = Theme.boldFont }
             }
         case "ext":
@@ -310,6 +360,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         cell.isDimmed = item.isHidden || id.rawValue == "date"
         cell.isMarked = marked.contains(item.url)
         return cell
+    }
+
+    /// Local files get their real icon; remote ones an icon for their type.
+    private static func icon(for item: FileItem) -> NSImage {
+        guard item.url.isRemote else { return NSWorkspace.shared.icon(forFile: item.url.path) }
+        if item.isDirectory { return NSWorkspace.shared.icon(for: .folder) }
+        if item.isSymlink { return NSWorkspace.shared.icon(for: .symbolicLink) }
+        return NSWorkspace.shared.icon(for: UTType(filenameExtension: item.fileExtension) ?? .data)
     }
 
     private func makeCell(_ id: NSUserInterfaceItemIdentifier, withIcon: Bool) -> FileCellView {

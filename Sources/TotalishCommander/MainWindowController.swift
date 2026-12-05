@@ -8,6 +8,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private var inactive: PanelController { active === left ? right : left }
     private var runningOperations = 0
     private var started = false
+    /// Where each remote machine was last browsed this session, so reopening it returns there.
+    private var lastRemoteDirectory: [String: URL] = [:]
+    /// Local copies of remote files downloaded for viewing, keyed by remote URL + size + date.
+    private var remoteCopies: [String: URL] = [:]
 
     private enum Keys {
         static let left = "leftPath", right = "rightPath", hidden = "showHidden"
@@ -74,8 +78,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             ("⇧F6", "Rename", #selector(renameFile(_:))),
             ("F7", "NewFolder", #selector(makeDirectory(_:))),
             ("F8", "Delete", #selector(deleteFiles(_:))),
-            ("⌘⇧G", "GoTo", #selector(goToFolder(_:))),
-            ("⌘⇧.", "Hidden", #selector(toggleHidden(_:))),
+            ("⌥F1", "Left", #selector(chooseLeftLocation(_:))),
+            ("⌥F2", "Right", #selector(chooseRightLocation(_:))),
         ])
 
         let content = NSView()
@@ -117,7 +121,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     func panelDidChangeDirectory(_ panel: PanelController) {
-        UserDefaults.standard.set(panel.directory.path, forKey: panel === left ? Keys.left : Keys.right)
+        let dir = panel.directory
+        if dir.isRemote {
+            lastRemoteDirectory[dir.host!] = dir
+        } else {
+            // Only local folders are restored at launch; remote machines may be offline by then.
+            UserDefaults.standard.set(dir.path, forKey: panel === left ? Keys.left : Keys.right)
+        }
+    }
+
+    /// Enter on a remote file: download a copy and open it with its default app.
+    func panelRequestsOpenRemoteFile(_ panel: PanelController, _ item: FileItem) {
+        Task {
+            do {
+                NSWorkspace.shared.open(try await localCopy(of: item))
+            } catch {
+                showError("Cannot download \(item.url.displayPath):\n\(error.localizedDescription)")
+            }
+        }
     }
 
     func showError(_ message: String) {
@@ -131,10 +152,59 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     // MARK: - Window
 
     func windowDidBecomeKey(_ notification: Notification) {
-        // Pick up changes made by other apps while we were in the background.
+        // Pick up changes made by other apps while we were in the background (local folders only: cheap).
         guard started, runningOperations == 0 else { return }
-        left.reload()
-        right.reload()
+        for panel in [left, right] where !panel.directory.isRemote { panel.reload() }
+    }
+
+    // MARK: - Locations (⌥F1 / ⌥F2)
+
+    @objc func chooseLeftLocation(_ sender: Any?) { chooseLocation(for: left) }
+    @objc func chooseRightLocation(_ sender: Any?) { chooseLocation(for: right) }
+
+    private func chooseLocation(for panel: PanelController) {
+        guard let window else { return }
+        let side = panel === left ? "Left" : "Right"
+        LocationPicker.show(on: window, title: "\(side) panel: go to", locations: locations()) { [weak self] choice in
+            guard let self, let target = choice.target else { return }
+            window.makeFirstResponder(panel.table)
+            switch target {
+            case .local(let url):
+                panel.navigate(to: url)
+            case .remote(let host):
+                if let last = lastRemoteDirectory[host] { panel.navigate(to: last); return }
+                beginActivity("Connecting to \(host) …")
+                Task {
+                    let home = await Task.detached { Result { try SFTP.home(host: host) } }.value
+                    self.endActivity()
+                    switch home {
+                    case .success(let url): panel.navigate(to: url)
+                    case .failure(let error): self.showError(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    private func locations() -> [PickerLocation] {
+        let fm = FileManager.default
+        var result = [PickerLocation(title: "This Mac", detail: Host.current().localizedName ?? "home folder",
+                                     available: true, target: .local(fm.homeDirectoryForCurrentUser))]
+        let volumes = fm.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeNameKey], options: [.skipHiddenVolumes]) ?? []
+        for volume in volumes where volume.path != "/" {
+            let name = (try? volume.resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? volume.lastPathComponent
+            result.append(PickerLocation(title: name, detail: volume.path, available: true, target: .local(volume)))
+        }
+        do {
+            for peer in try Tailscale.peers() {
+                result.append(PickerLocation(title: peer.host, detail: "\(peer.os) · Tailscale\(peer.online ? "" : " · offline")",
+                                             available: peer.online, target: .remote(host: peer.host)))
+            }
+        } catch {
+            result.append(PickerLocation(title: "Tailscale unavailable", detail: error.localizedDescription,
+                                         available: false, target: nil))
+        }
+        return result
     }
 
     // MARK: - Commands
@@ -147,28 +217,46 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         guard !sources.isEmpty else { return NSSound.beep() }
         let verb = kind == .copy ? "Copy" : "Move"
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
-        guard let input = Dialogs.prompt(title: "\(verb) \(what) to:", value: inactive.directory.path + "/",
+        guard let input = Dialogs.prompt(title: "\(verb) \(what) to:", value: inactive.directory.displayPath + "/",
                                          confirm: verb) else { return }
-        let destination = resolve(input)
-        let plan = FileOperations.plan(sources: sources, destination: destination)
+        // The dialog shows the target panel's path, so read the input on that panel's machine:
+        // "/Users/…" typed while the active panel is remote still means this Mac when the target is local.
+        let destination = Location.parse(input, relativeTo: inactive.directory)
 
-        let conflicts = FileOperations.conflicts(in: plan)
-        let policy: ConflictPolicy
-        if conflicts.isEmpty {
-            policy = .skip
-        } else if let chosen = Dialogs.askOverwrite(conflicts) {
-            policy = chosen
-        } else {
-            return
-        }
-        run("\(verb == "Copy" ? "Copying" : "Moving") \(what)…") {
-            FileOperations.transfer(kind, plan: plan, policy: policy)
+        Task {
+            // Planning may need the network (does the target exist? what would be overwritten?).
+            beginActivity("Checking \(destination.displayPath) …")
+            let prepared = await Task.detached {
+                Result { () throws -> ([(source: URL, target: URL)], [URL]) in
+                    let plan = try Transfers.plan(sources: sources, destination: destination)
+                    return (plan, try Transfers.conflicts(in: plan))
+                }
+            }.value
+            endActivity()
+            guard case .success(let (plan, conflicts)) = prepared else {
+                if case .failure(let error) = prepared { showError(error.localizedDescription) }
+                return
+            }
+            let policy: ConflictPolicy
+            if conflicts.isEmpty {
+                policy = .skip
+            } else if let chosen = Dialogs.askOverwrite(conflicts) {
+                policy = chosen
+            } else {
+                return
+            }
+            run("\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …") {
+                Transfers.transfer(kind, plan: plan, policy: policy)
+            }
         }
     }
 
     /// F4: open the file under the cursor in the default plain-text editor, whatever its type.
     @objc func editFile(_ sender: Any?) {
         guard let item = active.cursorItem, !item.isDirectory else { return NSSound.beep() }
+        guard !item.url.isRemote else {
+            return showError("Editing remote files isn't supported yet.\nCopy the file to this Mac (F5) to edit it.")
+        }
         guard let editor = NSWorkspace.shared.urlForApplication(toOpen: .plainText) else {
             return showError("No default text editor found.")
         }
@@ -184,26 +272,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         guard let newName = Dialogs.prompt(title: "Rename \"\(item.name)\" to:", value: item.name,
                                            selection: NSRange(location: 0, length: baseLength), confirm: "Rename"),
               newName != item.name, !newName.isEmpty else { return }
-        let target = resolve(newName)
-        let errors = FileOperations.transfer(.move, plan: FileOperations.plan(sources: [item.url], destination: target),
-                                             policy: .skip)
-        if FileManager.default.fileExists(atPath: target.path) == false || !errors.isEmpty {
-            report(errors)
+        let target = Location.parse(newName, relativeTo: active.directory)
+        let focus = target.parentDirectory == active.directory ? target.lastPathComponent : nil
+        run("Renaming \"\(item.name)\" …", focus: focus) {
+            do {
+                return Transfers.transfer(.move, plan: try Transfers.plan(sources: [item.url], destination: target),
+                                          policy: .skip)
+            } catch {
+                return [TransferError(source: item.url, message: error.localizedDescription)]
+            }
         }
-        active.reload(focus: target.deletingLastPathComponent() == active.directory ? target.lastPathComponent : nil)
-        inactive.reload()
     }
 
     @objc func makeDirectory(_ sender: Any?) {
         guard let name = Dialogs.prompt(title: "New folder:", value: "", confirm: "Create"), !name.isEmpty else { return }
-        do {
-            let url = try FileOperations.makeDirectory(named: name, in: active.directory)
-            // For nested paths like "a/b", focus the first component.
-            let first = url.pathComponents.dropFirst(active.directory.pathComponents.count).first
-            active.reload(focus: first)
-            if inactive.directory == active.directory { inactive.reload() }
-        } catch {
-            showError(error.localizedDescription)
+        let url = Location.parse(name, relativeTo: active.directory)
+        // For nested paths like "a/b", focus the first component.
+        let focus = name.hasPrefix("/") ? nil : name.split(separator: "/").first.map(String.init)
+        run("Creating \(url.displayPath) …", focus: focus) {
+            do {
+                try Transfers.makeDirectory(url)
+                return []
+            } catch {
+                return [TransferError(source: url, message: error.localizedDescription)]
+            }
         }
     }
 
@@ -211,8 +303,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
-        guard Dialogs.confirm(title: "Move \(what) to the Trash?", confirm: "Move to Trash") else { return }
-        run("Moving \(what) to Trash…") { FileOperations.trash(sources) }
+        if let host = sources.first(where: \.isRemote)?.host {
+            guard Dialogs.confirm(title: "Permanently delete \(what) on \(host)?",
+                                  message: "Remote machines have no Trash. This can't be undone.",
+                                  confirm: "Delete", destructive: true) else { return }
+            run("Deleting \(what) on \(host) …") { Transfers.delete(sources) }
+        } else {
+            guard Dialogs.confirm(title: "Move \(what) to the Trash?", confirm: "Move to Trash") else { return }
+            run("Moving \(what) to Trash …") { Transfers.delete(sources) }
+        }
     }
 
     @objc func markAll(_ sender: Any?) { active.markAll() }
@@ -238,12 +337,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     @objc func goToFolder(_ sender: Any?) {
-        guard let input = Dialogs.prompt(title: "Go to folder:", value: active.directory.path, confirm: "Go"),
+        guard let input = Dialogs.prompt(title: "Go to folder (or host:/path):", value: active.directory.displayPath,
+                                         confirm: "Go"),
               !input.isEmpty else { return }
-        var url = resolve(input)
+        var url = Location.parse(input, relativeTo: active.directory)
         var focus: String?
         var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+        if !url.isRemote, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
             focus = url.lastPathComponent // a file path jumps to its folder with the cursor on it
             url = url.deletingLastPathComponent()
         }
@@ -260,27 +360,54 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     // MARK: - Helpers
 
-    /// Expands "~" and resolves relative paths against the active panel's directory.
-    private func resolve(_ input: String) -> URL {
-        let expanded = (input as NSString).expandingTildeInPath
-        if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded).standardizedFileURL }
-        return active.directory.appendingPathComponent(expanded).standardizedFileURL
+    private func beginActivity(_ description: String) {
+        runningOperations += 1
+        window?.subtitle = description
+    }
+
+    private func endActivity() {
+        runningOperations -= 1
+        if runningOperations == 0 { window?.subtitle = "" }
     }
 
     /// Runs a file operation off the main thread, then refreshes both panels and reports errors.
-    private func run(_ description: String, _ work: @escaping @Sendable () -> [TransferError]) {
-        runningOperations += 1
-        window?.subtitle = description
+    /// `focus` puts the active panel's cursor on that name afterwards.
+    private func run(_ description: String, focus: String? = nil, _ work: @escaping @Sendable () -> [TransferError]) {
+        beginActivity(description)
         Task {
             let errors = await Task.detached(priority: .userInitiated, operation: work).value
-            runningOperations -= 1
-            if runningOperations == 0 { window?.subtitle = "" }
+            endActivity()
             left.clearMarks()
             right.clearMarks()
-            left.reload()
-            right.reload()
+            active.reload(focus: focus)
+            inactive.reload()
             report(errors)
         }
+    }
+
+    /// Downloads a remote file for viewing (cached while it hasn't changed).
+    func localCopy(of item: FileItem) async throws -> URL {
+        if let cached = cachedLocalCopy(of: item) { return cached }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TotalishCommander-view/\(UUID().uuidString)")
+        let local = folder.appendingPathComponent(item.name)
+        beginActivity("Downloading \(item.name) …")
+        defer { endActivity() }
+        try await Task.detached {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try SFTP.download(item.url, to: local)
+        }.value
+        remoteCopies[Self.copyKey(item)] = local
+        return local
+    }
+
+    func cachedLocalCopy(of item: FileItem) -> URL? {
+        guard let cached = remoteCopies[Self.copyKey(item)], FileManager.default.fileExists(atPath: cached.path) else { return nil }
+        return cached
+    }
+
+    private static func copyKey(_ item: FileItem) -> String {
+        "\(item.url.absoluteString)|\(item.size)|\(item.modified?.timeIntervalSince1970 ?? 0)"
     }
 
     private func report(_ errors: [TransferError]) {
