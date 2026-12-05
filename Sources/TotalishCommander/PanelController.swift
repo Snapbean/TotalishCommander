@@ -1,0 +1,319 @@
+import AppKit
+import TotalishCore
+
+@MainActor
+protocol PanelControllerDelegate: AnyObject {
+    func panelDidBecomeActive(_ panel: PanelController)
+    func panelRequestsSwitch(_ panel: PanelController)
+    func panelRequestsDelete(_ panel: PanelController)
+    func panelDidChangeDirectory(_ panel: PanelController)
+    func showError(_ message: String)
+}
+
+/// One side of the commander: path header, file table and status line.
+final class PanelController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, FileTableViewDelegate {
+    weak var delegate: PanelControllerDelegate?
+
+    private(set) var directory: URL
+    private(set) var items: [FileItem] = []
+    private(set) var marked: Set<URL> = []
+    var showHidden = false
+
+    let table = FileTableView()
+    private let header = PanelHeaderView()
+    private let status = NSTextField(labelWithString: "")
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM.yyyy HH:mm"
+        return f
+    }()
+    private static let sizeFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowsNonnumericFormatting = false
+        return f
+    }()
+
+    init(directory: URL) {
+        self.directory = directory
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    var isActive = false {
+        didSet { header.isActive = isActive }
+    }
+
+    var cursorItem: FileItem? {
+        let row = table.selectedRow
+        return items.indices.contains(row) ? items[row] : nil
+    }
+
+    /// Marked items, or the item under the cursor when nothing is marked. Never includes "..".
+    var selectedSources: [URL] {
+        if !marked.isEmpty {
+            return items.filter { marked.contains($0.url) }.map(\.url)
+        }
+        guard let item = cursorItem, !item.isParentLink else { return [] }
+        return [item.url]
+    }
+
+    // MARK: - View
+
+    override func loadView() {
+        let root = NSView()
+
+        for (id, title, width, align) in [
+            ("name", "Name", 260.0, NSTextAlignment.left),
+            ("ext", "Ext", 52.0, .left),
+            ("size", "Size", 80.0, .right),
+            ("date", "Date", 130.0, .left),
+        ] {
+            let col = NSTableColumn(identifier: .init(id))
+            col.title = title
+            col.width = width
+            col.minWidth = 40
+            col.headerCell.alignment = align
+            col.resizingMask = id == "name" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            table.addTableColumn(col)
+        }
+        table.style = .plain
+        table.rowHeight = 20
+        table.intercellSpacing = NSSize(width: 6, height: 0)
+        table.backgroundColor = Theme.panelBackground
+        table.gridStyleMask = []
+        table.allowsMultipleSelection = false
+        table.allowsEmptySelection = false
+        table.allowsTypeSelect = true
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.dataSource = self
+        table.delegate = self
+        table.commandDelegate = self
+        table.target = self
+        table.doubleAction = #selector(doubleClicked)
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = true
+        scroll.backgroundColor = Theme.panelBackground
+
+        let frame = NSBox()
+        frame.boxType = .custom
+        frame.borderColor = Theme.chromeDark
+        frame.borderWidth = 1
+        frame.cornerRadius = 3
+        frame.contentViewMargins = .zero
+        frame.contentView = scroll
+
+        status.font = Theme.smallFont
+        status.textColor = Theme.text
+        status.lineBreakMode = .byTruncatingTail
+
+        for v in [header, frame, status] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: root.topAnchor),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            frame.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 3),
+            frame.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            frame.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            status.topAnchor.constraint(equalTo: frame.bottomAnchor, constant: 4),
+            status.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 4),
+            status.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -4),
+            status.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        view = root
+    }
+
+    // MARK: - Navigation
+
+    /// Loads `url`; the cursor lands on `focus` (by name) when given, otherwise on the first entry.
+    @discardableResult
+    func navigate(to url: URL, focus: String? = nil) -> Bool {
+        let target = url.standardizedFileURL
+        let list: [FileItem]
+        do {
+            list = try DirectoryLister.list(target, showHidden: showHidden)
+        } catch {
+            delegate?.showError("Cannot open \(target.path):\n\(error.localizedDescription)")
+            return false
+        }
+        let changed = target != directory
+        directory = target
+        items = list
+        if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
+        header.label.stringValue = directory.path
+        table.reloadData()
+        let row = focus.flatMap { name in items.firstIndex { $0.name == name } } ?? 0
+        table.moveCursor(to: row)
+        updateStatus()
+        if changed { delegate?.panelDidChangeDirectory(self) }
+        return true
+    }
+
+    /// Re-reads the current directory, keeping the cursor on the same file if it still exists.
+    func reload(focus: String? = nil) {
+        let name = focus ?? cursorItem?.name
+        if !navigate(to: directory, focus: name) {
+            // Directory vanished: walk up until something can be listed.
+            var url = directory.deletingLastPathComponent()
+            while !FileManager.default.fileExists(atPath: url.path), url.path != "/" {
+                url = url.deletingLastPathComponent()
+            }
+            navigate(to: url)
+        }
+    }
+
+    func clearMarks() {
+        marked = []
+        table.reloadData()
+        updateStatus()
+    }
+
+    func markAll() {
+        marked = Set(items.filter { !$0.isParentLink }.map(\.url))
+        table.reloadData()
+        updateStatus()
+    }
+
+    private func goUp() {
+        let parent = directory.deletingLastPathComponent()
+        guard parent.path != directory.path else { return }
+        navigate(to: parent, focus: directory.lastPathComponent)
+    }
+
+    private func open(_ item: FileItem) {
+        if item.isParentLink {
+            goUp()
+        } else if item.isDirectory && !NSWorkspace.shared.isFilePackage(atPath: item.url.path) {
+            navigate(to: item.url)
+        } else {
+            NSWorkspace.shared.open(item.url)
+        }
+    }
+
+    @objc private func doubleClicked() {
+        guard table.clickedRow >= 0 else { return }
+        open(items[table.clickedRow])
+    }
+
+    // MARK: - Status
+
+    private func updateStatus() {
+        let files = items.filter { !$0.isDirectory }
+        let dirs = items.filter { $0.isDirectory && !$0.isParentLink }
+        let markedFiles = files.filter { marked.contains($0.url) }
+        let markedDirs = dirs.filter { marked.contains($0.url) }
+        let fmt = Self.sizeFormatter
+        status.stringValue = String(
+            format: "%@ / %@ in %d / %d file(s), %d / %d dir(s)",
+            fmt.string(fromByteCount: markedFiles.reduce(0) { $0 + $1.size }),
+            fmt.string(fromByteCount: files.reduce(0) { $0 + $1.size }),
+            markedFiles.count, files.count, markedDirs.count, dirs.count)
+    }
+
+    // MARK: - FileTableViewDelegate
+
+    func tableDidBecomeActive(_ table: FileTableView) { delegate?.panelDidBecomeActive(self) }
+    func tableSwitchPanel(_ table: FileTableView) { delegate?.panelRequestsSwitch(self) }
+    func tableGoUp(_ table: FileTableView) { goUp() }
+    func tableMarkAll(_ table: FileTableView) { markAll() }
+    func tableDelete(_ table: FileTableView) { delegate?.panelRequestsDelete(self) }
+
+    func tableOpenCurrent(_ table: FileTableView) {
+        if let item = cursorItem { open(item) }
+    }
+
+    func tableToggleMark(_ table: FileTableView) {
+        let row = table.selectedRow
+        guard let item = cursorItem else { return }
+        if !item.isParentLink {
+            if marked.contains(item.url) { marked.remove(item.url) } else { marked.insert(item.url) }
+            table.reloadData(forRowIndexes: [row], columnIndexes: IndexSet(0..<table.numberOfColumns))
+            updateStatus()
+        }
+        table.moveCursor(to: row + 1)
+    }
+
+    // MARK: - Table data
+
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { CursorRowView() }
+
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+        tableColumn?.identifier.rawValue == "name" ? items[row].name : nil
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let id = tableColumn?.identifier else { return nil }
+        let item = items[row]
+        let cell = makeCell(id, withIcon: id.rawValue == "name")
+        let tf = cell.textField!
+        tf.font = Theme.font
+        tf.alignment = id.rawValue == "size" ? .right : .left
+
+        switch id.rawValue {
+        case "name":
+            if item.isParentLink {
+                tf.stringValue = ".."
+                cell.imageView?.image = NSImage(systemSymbolName: "arrow.turn.left.up", accessibilityDescription: "Parent")
+            } else {
+                tf.stringValue = item.isDirectory ? item.name : item.baseName
+                cell.imageView?.image = NSWorkspace.shared.icon(forFile: item.url.path)
+                if item.isDirectory { tf.font = Theme.boldFont }
+            }
+        case "ext":
+            tf.stringValue = item.fileExtension
+        case "size":
+            tf.stringValue = item.isDirectory ? "<DIR>" : Self.sizeFormatter.string(fromByteCount: item.size)
+        case "date":
+            tf.stringValue = item.modified.map(Self.dateFormatter.string(from:)) ?? ""
+        default:
+            break
+        }
+        cell.isDimmed = item.isHidden || id.rawValue == "date"
+        cell.isMarked = marked.contains(item.url)
+        return cell
+    }
+
+    private func makeCell(_ id: NSUserInterfaceItemIdentifier, withIcon: Bool) -> FileCellView {
+        if let cell = table.makeView(withIdentifier: id, owner: nil) as? FileCellView { return cell }
+        let cell = FileCellView()
+        cell.identifier = id
+        let tf = NSTextField(labelWithString: "")
+        tf.lineBreakMode = .byTruncatingMiddle
+        tf.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(tf)
+        cell.textField = tf
+        var constraints = [
+            tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+            tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ]
+        if withIcon {
+            let iv = NSImageView()
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(iv)
+            cell.imageView = iv
+            constraints += [
+                iv.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                iv.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                iv.widthAnchor.constraint(equalToConstant: 16),
+                iv.heightAnchor.constraint(equalToConstant: 16),
+                tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 6),
+            ]
+        } else {
+            constraints.append(tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2))
+        }
+        NSLayoutConstraint.activate(constraints)
+        return cell
+    }
+}

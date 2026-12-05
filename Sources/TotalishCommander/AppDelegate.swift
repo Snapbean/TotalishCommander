@@ -1,0 +1,73 @@
+import AppKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var windowController: MainWindowController?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = buildMenu()
+        let wc = MainWindowController()
+        wc.showWindow(nil)
+        windowController = wc
+        NSApp.activate()
+        DispatchQueue.main.async { wc.start() }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private func buildMenu() -> NSMenu {
+        let main = NSMenu()
+
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Hide TotalishCommander", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit TotalishCommander", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(submenu: appMenu, title: "TotalishCommander")
+
+        // All file commands go through the responder chain to MainWindowController.
+        let files = NSMenu(title: "Files")
+        files.addItem(item("Copy…", #selector(MainWindowController.copyFiles(_:)), fkey: NSF5FunctionKey))
+        files.addItem(item("Move…", #selector(MainWindowController.moveFiles(_:)), fkey: NSF6FunctionKey))
+        files.addItem(item("Rename…", #selector(MainWindowController.renameFile(_:)), fkey: NSF6FunctionKey, modifiers: .shift))
+        files.addItem(item("New Folder…", #selector(MainWindowController.makeDirectory(_:)), fkey: NSF7FunctionKey))
+        files.addItem(item("Move to Trash…", #selector(MainWindowController.deleteFiles(_:)), fkey: NSF8FunctionKey))
+        main.addItem(submenu: files, title: "Files")
+
+        let edit = NSMenu(title: "Edit")
+        // Standard items keep text editing working in dialogs; in a panel, Select All marks all files.
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Deselect All", action: #selector(MainWindowController.unmarkAll(_:)), keyEquivalent: "A")
+        main.addItem(submenu: edit, title: "Edit")
+
+        let view = NSMenu(title: "View")
+        view.addItem(withTitle: "Refresh", action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")
+        view.addItem(withTitle: "Show Hidden Files", action: #selector(MainWindowController.toggleHidden(_:)), keyEquivalent: ".")
+            .keyEquivalentModifierMask = [.command, .shift]
+        main.addItem(submenu: view, title: "View")
+
+        let go = NSMenu(title: "Go")
+        go.addItem(withTitle: "Go to Folder…", action: #selector(MainWindowController.goToFolder(_:)), keyEquivalent: "G")
+        go.addItem(withTitle: "Home", action: #selector(MainWindowController.goHome(_:)), keyEquivalent: "H")
+        go.addItem(withTitle: "Same Folder in Other Panel", action: #selector(MainWindowController.syncOtherPanel(_:)), keyEquivalent: "=")
+        main.addItem(submenu: go, title: "Go")
+
+        return main
+    }
+
+    private func item(_ title: String, _ action: Selector, fkey: Int, modifiers: NSEvent.ModifierFlags = []) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: String(Character(UnicodeScalar(UInt16(fkey))!)))
+        item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+}
+
+private extension NSMenu {
+    func addItem(submenu: NSMenu, title: String) {
+        let host = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        submenu.title = title
+        host.submenu = submenu
+        addItem(host)
+    }
+}

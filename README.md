@@ -1,1 +1,44 @@
 # TotalishCommander
+
+A keyboard-first, two-panel file manager for macOS, inspired by Total Commander.
+
+## Build & run
+
+```sh
+./scripts/make-app.sh          # builds build/TotalishCommander.app
+open build/TotalishCommander.app
+swift test                     # core file-operation tests
+```
+
+Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| Tab | Switch panel |
+| ↑ ↓ / Home End / PgUp PgDn | Move cursor |
+| Return, ⌘↓ | Open folder / open file in default app |
+| Backspace, ⌘↑ | Parent folder (cursor lands on the folder you left) |
+| Space | Mark / unmark file, move down |
+| ⌘A / ⌘⇧A | Mark all / unmark all |
+| typing letters | Jump to file by name |
+| F5 | Copy marked files (or file under cursor) to the other panel |
+| F6 | Move to the other panel |
+| ⇧F6 | Rename |
+| F7 | New folder (`a/b/c` creates nested folders) |
+| F8, ⌘⌫ | Move to Trash |
+| ⌘R | Refresh |
+| ⌘⇧. | Show / hide hidden files |
+| ⌘⇧G | Go to folder (accepts `~`, relative paths and file paths) |
+| ⌘⇧H | Home |
+| ⌘= | Show the active panel's folder in the other panel |
+
+Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for existing
+files you choose Overwrite, Skip Existing or Cancel.
+
+**Function keys:** on Mac keyboards, F5–F8 need `fn` unless *System Settings → Keyboard → Keyboard
+Shortcuts → Function Keys → Use F1, F2, etc. keys as standard function keys* is on.
+
+**Privacy prompts:** macOS asks once per protected folder (Desktop, Documents, Downloads…). To skip
+these, grant the app *Full Disk Access* in System Settings → Privacy & Security.

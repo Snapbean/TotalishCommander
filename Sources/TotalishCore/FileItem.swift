@@ -1,0 +1,73 @@
+import Foundation
+
+public struct FileItem: Equatable, Sendable {
+    public let url: URL
+    public let name: String
+    public let isDirectory: Bool
+    public let isHidden: Bool
+    public let size: Int64
+    public let modified: Date?
+    /// The synthetic ".." entry pointing to the parent directory.
+    public let isParentLink: Bool
+
+    public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?, isParentLink: Bool = false) {
+        self.url = url
+        self.name = name
+        self.isDirectory = isDirectory
+        self.isHidden = isHidden
+        self.size = size
+        self.modified = modified
+        self.isParentLink = isParentLink
+    }
+
+    /// Name without extension (directories keep their full name, like Total Commander).
+    public var baseName: String {
+        guard !isDirectory, !isParentLink else { return name }
+        let ext = (name as NSString).pathExtension
+        // Dotfiles like ".zshrc" have no extension.
+        guard !ext.isEmpty, name.count > ext.count + 1 else { return name }
+        return String(name.dropLast(ext.count + 1))
+    }
+
+    public var fileExtension: String {
+        guard !isDirectory, !isParentLink, baseName != name else { return "" }
+        return (name as NSString).pathExtension
+    }
+}
+
+public enum DirectoryLister {
+    private static let keys: [URLResourceKey] = [
+        .isDirectoryKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey,
+    ]
+
+    /// Lists a directory: ".." first (unless at root), then directories, then files, each sorted by name.
+    public static func list(_ directory: URL, showHidden: Bool) throws -> [FileItem] {
+        let urls = try FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: keys, options: [])
+
+        var items: [FileItem] = urls.compactMap { url in
+            let v = try? url.resourceValues(forKeys: Set(keys))
+            let hidden = v?.isHidden ?? url.lastPathComponent.hasPrefix(".")
+            if hidden && !showHidden { return nil }
+            return FileItem(
+                url: url,
+                name: url.lastPathComponent,
+                isDirectory: v?.isDirectory ?? false,
+                isHidden: hidden,
+                size: Int64(v?.fileSize ?? 0),
+                modified: v?.contentModificationDate)
+        }
+
+        items.sort { a, b in
+            if a.isDirectory != b.isDirectory { return a.isDirectory }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+
+        let parent = directory.deletingLastPathComponent()
+        if parent.standardizedFileURL.path != directory.standardizedFileURL.path {
+            items.insert(FileItem(url: parent, name: "..", isDirectory: true, isHidden: false,
+                                  size: 0, modified: nil, isParentLink: true), at: 0)
+        }
+        return items
+    }
+}
