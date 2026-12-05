@@ -11,6 +11,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     private enum Keys {
         static let left = "leftPath", right = "rightPath", hidden = "showHidden"
+        static let leftSort = "leftSort", rightSort = "rightSort"
     }
 
     init() {
@@ -19,9 +20,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             guard let path = defaults.string(forKey: key), FileManager.default.fileExists(atPath: path) else { return fallback }
             return URL(fileURLWithPath: path)
         }
+        func restoredSort(_ key: String) -> FileSortOrder {
+            defaults.string(forKey: key).flatMap(FileSortOrder.init(storageValue:)) ?? .default
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        left = PanelController(directory: restored(Keys.left, home))
-        right = PanelController(directory: restored(Keys.right, home.appendingPathComponent("Downloads")))
+        left = PanelController(directory: restored(Keys.left, home), sortOrder: restoredSort(Keys.leftSort))
+        right = PanelController(directory: restored(Keys.right, home.appendingPathComponent("Downloads")),
+                                sortOrder: restoredSort(Keys.rightSort))
         active = left
 
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 720),
@@ -63,6 +68,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
         let bar = FunctionKeyBar(items: [
             ("F3", "View", #selector(toggleQuickLook(_:))),
+            ("F4", "Edit", #selector(editFile(_:))),
             ("F5", "Copy", #selector(copyFiles(_:))),
             ("F6", "Move", #selector(moveFiles(_:))),
             ("⇧F6", "Rename", #selector(renameFile(_:))),
@@ -105,6 +111,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     func panelRequestsDelete(_ panel: PanelController) { deleteFiles(nil) }
+
+    func panelDidChangeSort(_ panel: PanelController) {
+        UserDefaults.standard.set(panel.sortOrder.storageValue, forKey: panel === left ? Keys.leftSort : Keys.rightSort)
+    }
 
     func panelDidChangeDirectory(_ panel: PanelController) {
         UserDefaults.standard.set(panel.directory.path, forKey: panel === left ? Keys.left : Keys.right)
@@ -153,6 +163,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         }
         run("\(verb == "Copy" ? "Copying" : "Moving") \(what)…") {
             FileOperations.transfer(kind, plan: plan, policy: policy)
+        }
+    }
+
+    /// F4: open the file under the cursor in the default plain-text editor, whatever its type.
+    @objc func editFile(_ sender: Any?) {
+        guard let item = active.cursorItem, !item.isDirectory else { return NSSound.beep() }
+        guard let editor = NSWorkspace.shared.urlForApplication(toOpen: .plainText) else {
+            return showError("No default text editor found.")
+        }
+        NSWorkspace.shared.open([item.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            guard let error else { return }
+            Task { @MainActor in self.showError("Cannot open \(item.name):\n\(error.localizedDescription)") }
         }
     }
 

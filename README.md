@@ -24,7 +24,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘A / ⌘⇧A | Mark all / unmark all |
 | typing letters | Jump to file by name |
 | F3 | Quick Look the file under the cursor (follows the cursor; F3/Esc closes) |
-| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header |
+| F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`) |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per panel |
 | F5 | Copy marked files (or file under cursor) to the other panel |
 | F6 | Move to the other panel |
 | ⇧F6 | Rename |

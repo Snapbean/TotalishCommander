@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // All file commands go through the responder chain to MainWindowController.
         let files = NSMenu(title: "Files")
         files.addItem(item("Quick Look", #selector(MainWindowController.toggleQuickLook(_:)), fkey: NSF3FunctionKey))
+        files.addItem(item("Edit", #selector(MainWindowController.editFile(_:)), fkey: NSF4FunctionKey))
         files.addItem(item("Copy…", #selector(MainWindowController.copyFiles(_:)), fkey: NSF5FunctionKey))
         files.addItem(item("Move…", #selector(MainWindowController.moveFiles(_:)), fkey: NSF6FunctionKey))
         files.addItem(item("Rename…", #selector(MainWindowController.renameFile(_:)), fkey: NSF6FunctionKey, modifiers: .shift))

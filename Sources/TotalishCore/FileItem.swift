@@ -39,7 +39,7 @@ public enum SortKey: String, Sendable, CaseIterable {
     case name, ext, size, date
 }
 
-public struct SortOrder: Equatable, Sendable {
+public struct FileSortOrder: Equatable, Sendable {
     public var key: SortKey
     public var ascending: Bool
 
@@ -48,7 +48,17 @@ public struct SortOrder: Equatable, Sendable {
         self.ascending = ascending
     }
 
-    public static let `default` = SortOrder(key: .name)
+    public static let `default` = FileSortOrder(key: .name)
+
+    /// Compact form for persisting, e.g. "size:desc".
+    public var storageValue: String { "\(key.rawValue):\(ascending ? "asc" : "desc")" }
+
+    public init?(storageValue: String) {
+        let parts = storageValue.split(separator: ":")
+        guard parts.count == 2, let key = SortKey(rawValue: String(parts[0])),
+              parts[1] == "asc" || parts[1] == "desc" else { return nil }
+        self.init(key: key, ascending: parts[1] == "asc")
+    }
 
     /// Orders items: ".." first, then directories, then files. Directories have no extension or size,
     /// so for those keys they fall back to name. Ties are broken by name.
@@ -89,7 +99,7 @@ public enum DirectoryLister {
     ]
 
     /// Lists a directory: ".." first (unless at root), then directories, then files, each group sorted by `sort`.
-    public static func list(_ directory: URL, showHidden: Bool, sort: SortOrder = .default) throws -> [FileItem] {
+    public static func list(_ directory: URL, showHidden: Bool, sort: FileSortOrder = .default) throws -> [FileItem] {
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: keys, options: [])
 

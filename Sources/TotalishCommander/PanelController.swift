@@ -7,6 +7,7 @@ protocol PanelControllerDelegate: AnyObject {
     func panelRequestsSwitch(_ panel: PanelController)
     func panelRequestsDelete(_ panel: PanelController)
     func panelDidChangeDirectory(_ panel: PanelController)
+    func panelDidChangeSort(_ panel: PanelController)
     func panelCursorDidMove(_ panel: PanelController)
     func showError(_ message: String)
 }
@@ -19,7 +20,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private(set) var items: [FileItem] = []
     private(set) var marked: Set<URL> = []
     var showHidden = false
-    private(set) var sortOrder = SortOrder.default
+    private(set) var sortOrder: FileSortOrder
 
     let table = FileTableView()
     private let header = PanelHeaderView()
@@ -37,8 +38,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         return f
     }()
 
-    init(directory: URL) {
+    init(directory: URL, sortOrder: FileSortOrder) {
         self.directory = directory
+        self.sortOrder = sortOrder
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -185,9 +187,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard let d = tableView.sortDescriptors.first, let key = d.key.flatMap(SortKey.init(rawValue:)) else { return }
-        let order = SortOrder(key: key, ascending: d.ascending)
+        let order = FileSortOrder(key: key, ascending: d.ascending)
         guard order != sortOrder else { return }
         sortOrder = order
+        delegate?.panelDidChangeSort(self)
         let cursorName = cursorItem?.name
         items = order.sorted(items)
         table.reloadData()

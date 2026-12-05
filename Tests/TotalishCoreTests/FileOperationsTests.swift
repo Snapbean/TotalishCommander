@@ -118,9 +118,20 @@ private func item(_ name: String, dir: Bool = false, size: Int64 = 0, age: TimeI
     let items = [item("b.txt", size: 10, age: 5), item("a.pdf", size: 300, age: 1), item("c.md", size: 20, age: 9),
                  item("zdir", dir: true, age: 0), item("adir", dir: true, age: 50), parent]
 
-    #expect(SortOrder(key: .name).sorted(items).map(\.name) == ["..", "adir", "zdir", "a.pdf", "b.txt", "c.md"])
-    #expect(SortOrder(key: .name, ascending: false).sorted(items).map(\.name) == ["..", "zdir", "adir", "c.md", "b.txt", "a.pdf"])
-    #expect(SortOrder(key: .size, ascending: false).sorted(items).map(\.name) == ["..", "zdir", "adir", "a.pdf", "c.md", "b.txt"])
-    #expect(SortOrder(key: .date).sorted(items).map(\.name) == ["..", "adir", "zdir", "c.md", "b.txt", "a.pdf"])
-    #expect(SortOrder(key: .ext).sorted(items).map(\.name) == ["..", "adir", "zdir", "c.md", "a.pdf", "b.txt"])
+    #expect(FileSortOrder(key: .name).sorted(items).map(\.name) == ["..", "adir", "zdir", "a.pdf", "b.txt", "c.md"])
+    #expect(FileSortOrder(key: .name, ascending: false).sorted(items).map(\.name) == ["..", "zdir", "adir", "c.md", "b.txt", "a.pdf"])
+    #expect(FileSortOrder(key: .size, ascending: false).sorted(items).map(\.name) == ["..", "zdir", "adir", "a.pdf", "c.md", "b.txt"])
+    #expect(FileSortOrder(key: .date).sorted(items).map(\.name) == ["..", "adir", "zdir", "c.md", "b.txt", "a.pdf"])
+    #expect(FileSortOrder(key: .ext).sorted(items).map(\.name) == ["..", "adir", "zdir", "c.md", "a.pdf", "b.txt"])
+}
+
+@Test func sortOrderRoundTripsThroughStorage() {
+    for key in SortKey.allCases {
+        for ascending in [true, false] {
+            let order = FileSortOrder(key: key, ascending: ascending)
+            #expect(FileSortOrder(storageValue: order.storageValue) == order)
+        }
+    }
+    #expect(FileSortOrder(storageValue: "bogus") == nil)
+    #expect(FileSortOrder(storageValue: "size:sideways") == nil)
 }
