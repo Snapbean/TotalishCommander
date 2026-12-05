@@ -145,12 +145,15 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
 
     /// Bumped on every navigation so a slow remote listing can't overwrite a newer one.
     private var loadGeneration = 0
+    /// A remote listing is on its way; refreshes must not supersede it.
+    private var isLoadingRemote = false
 
     /// Loads `url`; the cursor lands on `focus` (by name) when given, otherwise on the first entry.
     /// Local folders load synchronously (returns false on failure); remote ones load in the background.
     @discardableResult
     func navigate(to url: URL, focus: String? = nil) -> Bool {
         loadGeneration += 1
+        isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
         if url.isRemote {
             loadRemote(url, focus: focus, generation: loadGeneration)
             return true
@@ -167,10 +170,12 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
 
     private func loadRemote(_ target: URL, focus: String?, generation: Int) {
         status.stringValue = "Loading \(target.displayPath) …"
+        isLoadingRemote = true
         let (hidden, sort) = (showHidden, sortOrder)
         Task {
             let result = await Task.detached { Result { try SFTP.list(target, showHidden: hidden, sort: sort) } }.value
             guard generation == loadGeneration else { return } // superseded by a newer navigation
+            isLoadingRemote = false
             switch result {
             case .success(let list):
                 apply(list, at: target, focus: focus)
@@ -196,6 +201,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
 
     /// Re-reads the current directory, keeping the cursor on the same file if it still exists.
     func reload(focus: String? = nil) {
+        // A navigation still loading would be discarded by this refresh (e.g. the window regaining focus).
+        guard !isLoadingRemote else { return }
         let name = focus ?? cursorItem?.name
         if directory.isRemote {
             navigate(to: directory, focus: name)

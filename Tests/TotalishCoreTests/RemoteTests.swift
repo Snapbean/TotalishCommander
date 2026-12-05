@@ -181,3 +181,49 @@ func remoteRoundTrip() throws {
     #expect(items.map(\.url.remotePath) == ["/data/a", "/data/top.txt", "/data/a/inner.txt"])
     #expect(items[2].name == "inner.txt" && items[2].size == 20)
 }
+
+/// F4 on a remote file. Opt-in like `remoteRoundTrip` (same environment variables).
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"] != nil))
+func remoteEditUploadsSavesAndDetectsConflicts() throws {
+    let host = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"]!
+    let base = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_DIR"] ?? "/tmp"
+    let s = try Sandbox()
+    let remoteRoot = URL.remote(host: host, path: "\(base)/tc-edit-\(UUID().uuidString)")
+    try SFTP.makeDirectory(remoteRoot)
+    defer { try? SFTP.remove(remoteRoot, isDirectory: true) }
+    let remoteFile = remoteRoot.child("notes.txt")
+    try s.file("seed/notes.txt", "v1")
+    try SFTP.upload(file: s.root.appendingPathComponent("seed/notes.txt"), to: remoteFile)
+
+    let edit = try RemoteEdit(remote: remoteFile, folder: s.root.appendingPathComponent("edit"))
+    #expect(s.read("edit/notes.txt") == "v1")
+    #expect(try edit.sync() == .unchanged)
+
+    // Save locally → uploaded.
+    Thread.sleep(forTimeInterval: 1.1) // make sure the modification date moves
+    try s.file("edit/notes.txt", "v2 local")
+    #expect(try edit.sync() == .uploaded)
+    let check = s.root.appendingPathComponent("check.txt")
+    try SFTP.download(remoteFile, to: check)
+    #expect(s.read("check.txt") == "v2 local")
+
+    // Someone else changes the server copy; our next save must not silently overwrite it.
+    try s.file("other/notes.txt", "v3 from someone else")
+    try SFTP.upload(file: s.root.appendingPathComponent("other/notes.txt"), to: remoteFile)
+    Thread.sleep(forTimeInterval: 1.1)
+    try s.file("edit/notes.txt", "v4 local")
+    #expect(try edit.sync() == .remoteChanged)
+    try? FileManager.default.removeItem(at: check)
+    try SFTP.download(remoteFile, to: check)
+    #expect(s.read("check.txt") == "v3 from someone else")
+
+    // Declining keeps the server copy until the next save; forcing overwrites.
+    edit.skipCurrentChanges()
+    #expect(try edit.sync() == .unchanged)
+    Thread.sleep(forTimeInterval: 1.1)
+    try s.file("edit/notes.txt", "v5 local")
+    #expect(try edit.sync(force: true) == .uploaded)
+    try? FileManager.default.removeItem(at: check)
+    try SFTP.download(remoteFile, to: check)
+    #expect(s.read("check.txt") == "v5 local")
+}

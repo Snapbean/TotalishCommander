@@ -14,6 +14,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private var lastRemoteDirectory: [String: URL] = [:]
     /// Local copies of remote files downloaded for viewing, keyed by remote URL + size + date.
     private var remoteCopies: [String: URL] = [:]
+    /// Remote files opened with F4, keyed by remote URL; saves are uploaded by `syncRemoteEdits`.
+    private var remoteEdits: [URL: RemoteEdit] = [:]
+    private var syncingEdits: Set<URL> = []
+    private var editWatcher: Timer?
 
     private enum Keys {
         static let left = "leftPath", right = "rightPath", hidden = "showHidden"
@@ -258,17 +262,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     /// F4: open the file under the cursor in the default plain-text editor, whatever its type.
+    /// Remote files are edited through a local copy whose saves are uploaded back.
     @objc func editFile(_ sender: Any?) {
         guard let item = active.cursorItem, !item.isDirectory else { return NSSound.beep() }
-        guard !item.url.isRemote else {
-            return showError("Editing remote files isn't supported yet.\nCopy the file to this Mac (F5) to edit it.")
+        if item.url.isRemote {
+            editRemote(item)
+        } else {
+            openInEditor(item.url)
         }
+    }
+
+    private func openInEditor(_ url: URL) {
         guard let editor = NSWorkspace.shared.urlForApplication(toOpen: .plainText) else {
             return showError("No default text editor found.")
         }
-        NSWorkspace.shared.open([item.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+        NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             guard let error else { return }
-            Task { @MainActor in self.showError("Cannot open \(item.name):\n\(error.localizedDescription)") }
+            Task { @MainActor in self.showError("Cannot open \(url.lastPathComponent):\n\(error.localizedDescription)") }
         }
     }
 
@@ -431,5 +441,78 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let lines = errors.prefix(15).map(\.description)
         let more = errors.count > 15 ? "\n…and \(errors.count - 15) more" : ""
         showError(lines.joined(separator: "\n") + more)
+    }
+}
+
+// MARK: - Editing remote files (F4)
+
+extension MainWindowController {
+    private func editRemote(_ item: FileItem) {
+        // Already open: bring the same copy back instead of downloading over unsaved work.
+        if let edit = remoteEdits[item.url], edit.isAlive { return openInEditor(edit.local) }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TotalishCommander-edit/\(UUID().uuidString)")
+        let activity = beginActivity("Downloading \(item.name) for editing …")
+        Task {
+            let result = await Task.detached { Result { try RemoteEdit(remote: item.url, folder: folder) } }.value
+            endActivity(activity)
+            switch result {
+            case .success(let edit):
+                remoteEdits[item.url] = edit
+                watchRemoteEdits()
+                openInEditor(edit.local)
+            case .failure(let error):
+                showError("Cannot download \(item.url.displayPath):\n\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Checks the local copies once a second; a save triggers an upload.
+    private func watchRemoteEdits() {
+        guard editWatcher == nil else { return }
+        editWatcher = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncRemoteEdits() }
+        }
+    }
+
+    private func syncRemoteEdits() {
+        for (url, edit) in remoteEdits where !syncingEdits.contains(url) {
+            guard edit.isAlive else {
+                remoteEdits[url] = nil
+                continue
+            }
+            guard edit.hasLocalChanges else { continue }
+            syncingEdits.insert(url)
+            upload(edit, force: false)
+        }
+    }
+
+    private func upload(_ edit: RemoteEdit, force: Bool) {
+        let name = edit.remote.lastPathComponent, host = edit.remote.host ?? ""
+        let activity = beginActivity("Saving \(name) to \(host) …")
+        Task {
+            let result = await Task.detached { Result { try edit.sync(force: force) } }.value
+            endActivity(activity)
+            switch result {
+            case .success(.remoteChanged):
+                if Dialogs.confirm(title: "\(name) changed on \(host) since you opened it.",
+                                   message: "Overwrite it with your version? Choosing Cancel keeps the version on \(host); "
+                                       + "your next save will ask again.",
+                                   confirm: "Overwrite", destructive: true) {
+                    return upload(edit, force: true) // still marked as syncing
+                }
+                edit.skipCurrentChanges()
+            case .success(.uploaded):
+                for panel in [left, right] where panel.directory == edit.remote.parentDirectory { panel.reload() }
+            case .success(.unchanged):
+                break
+            case .failure(let error):
+                // Don't retry every second; the next save tries again.
+                edit.skipCurrentChanges()
+                showError("Cannot save \(name) to \(host):\n\(error.localizedDescription)\n\n"
+                          + "Your changes are kept in \(edit.local.path). Save again to retry.")
+            }
+            syncingEdits.remove(edit.remote)
+        }
     }
 }

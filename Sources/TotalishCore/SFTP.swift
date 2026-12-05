@@ -164,6 +164,11 @@ public enum SFTP {
         try run(source.host!, ["get -p \(quote(source.remotePath)) \(quote(target.path))"])
     }
 
+    /// Uploads one local file to `target`, replacing it if it exists.
+    static func upload(file: URL, to target: URL) throws {
+        try run(target.host!, ["put -p \(quote(file.path)) \(quote(target.remotePath))"])
+    }
+
     /// Creates `directories` (parents first) on `host` and uploads local files, all in one session.
     static func upload(_ files: [FileCopy], creating directories: [URL], host: String, progress: TransferProgress) throws {
         try runCopies(host: host, setup: directories.map { "-mkdir \(quote($0.remotePath))" }, files: files,

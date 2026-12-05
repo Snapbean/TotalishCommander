@@ -24,7 +24,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘A / ⌘⇧A | Mark all / unmark all |
 | typing letters | Jump to file by name |
 | F3 | Quick Look the file under the cursor (follows the cursor; F3/Esc closes) |
-| F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`) |
+| F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per panel |
 | F5 | Copy marked files (or file under cursor) to the other panel |
 | F6 | Move to the other panel |
@@ -54,7 +54,9 @@ and Windows (OpenSSH Server).
 - F5 / F6 between any two panels: local ↔ remote and remote ↔ remote (relayed through this Mac).
   Moving within one machine is a rename.
 - F7, ⇧F6 and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
-- F4 (edit) is local-only for now. Remote panels aren't restored at launch.
+- F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
+  changed on the server since you opened it, you're asked before it is overwritten.
+- Remote panels aren't restored at launch.
 
 Remote integration test (opt-in, works in a scratch folder under `/tmp`):
 `TC_REMOTE_TEST_HOST=workserver swift test --filter remoteRoundTrip`
