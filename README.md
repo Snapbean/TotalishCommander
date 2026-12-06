@@ -68,13 +68,18 @@ Multi-rename (⌃M) builds each new name in three steps and shows old → new na
    as `2026-12-06`; everything else is literal. The default `[N].[E]` keeps the name.
 2. search & replace on the whole name, as plain text or as a regular expression (`$1` in the replacement
    refers to a group),
-3. the case: lowercase or UPPERCASE for the whole name, Title Case for the name without its extension.
+3. the case: lowercase or UPPERCASE for the whole name; Title Case capitalises the first letter of every
+   word and lowercases the rest, leaving the extension alone (`my HOLIDAY photo.JPG` → `My Holiday Photo.JPG`).
 
-New names that occur twice, already exist in the folder or are not valid names are shown in red, and
-Rename stays disabled until they are gone. Files may swap names or shift along (a → b, b → c). Names are
-compared ignoring case, so nothing collides on case-insensitive disks. The folder is checked again right
-before renaming, hidden files included; if anything is in the way, or one rename fails, nothing is
-renamed. ⌘Z undoes the last multi-rename, in whatever folder it was, until the app quits.
+New names that occur twice, already exist in the folder (hidden files count) or are not valid names are
+shown in red, and Rename stays disabled until they are gone. Files may swap names or shift along
+(a → b, b → c). Names are compared ignoring case, so nothing collides on case-insensitive disks.
+
+No file is overwritten: the folder is checked again right before renaming, and every single rename refuses
+a name that has appeared since. (One exception: changing only the case of a name on a remote machine would
+replace a file created under that name in that instant.) If anything is in the way or a rename fails,
+what was already renamed is put back; should that fail too, the message says which file now has which name.
+⌘Z undoes the last multi-rename, in whatever folder it was, until the app quits.
 
 The go-to list ranks the folders you visited by how often and how recently you opened them, like
 [zoxide](https://github.com/ajeetdsouza/zoxide): the words you type must occur in the path in that order,

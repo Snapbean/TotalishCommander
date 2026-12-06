@@ -21,6 +21,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private var editWatcher: Timer?
     /// The last multi-rename, for Undo. Forgotten when the app quits.
     private var lastMultiRename: (directory: URL, renames: [Rename])?
+    /// A multi-rename or its undo is under way (dialog included): a second one has to wait.
+    private var isMultiRenaming = false
     /// Visited folders, ranked for Go to Folder. Kept in a plain-text file the user may edit,
     /// so it is re-read before every use and written back after every change.
     private var history = VisitHistory()
@@ -595,16 +597,32 @@ extension MainWindowController {
 extension MainWindowController {
     /// Renames the marked files (or the file under the cursor) by a rule, after a preview.
     @objc func multiRename(_ sender: Any?) {
+        // The folder and its files as they are now: the panel may show something else once the dialog closes.
+        let directory = active.directory
         let sources = Set(active.selectedSources)
         let items = active.items.filter { sources.contains($0.url) }
-        guard !items.isEmpty else { return NSSound.beep() }
-        let existing = active.items.filter { !$0.isParentLink }.map(\.name)
-        guard let renames = MultiRenameDialog.run(items: items, existing: existing) else { return }
-        multiRename(renames, in: active.directory, undoing: false)
+        guard !isMultiRenaming, !items.isEmpty else { return NSSound.beep() }
+        isMultiRenaming = true
+        let activity = beginActivity("Listing \(directory.displayPath) …")
+        Task {
+            // The panel may hide files or be out of date; the preview checks against the folder itself.
+            let listing = await Task.detached { Result { try MultiRename.existingNames(in: directory) } }.value
+            endActivity(activity)
+            switch listing {
+            case .success(let existing):
+                if let renames = MultiRenameDialog.run(items: items, existing: existing), !renames.isEmpty {
+                    return multiRename(renames, in: directory, undoing: false) // still marked as under way
+                }
+            case .failure(let error):
+                showError(error.localizedDescription)
+            }
+            isMultiRenaming = false
+        }
     }
 
     @objc func undoMultiRename(_ sender: Any?) {
-        guard let last = lastMultiRename else { return NSSound.beep() }
+        guard !isMultiRenaming, let last = lastMultiRename else { return NSSound.beep() }
+        isMultiRenaming = true
         multiRename(last.renames.map { Rename(from: $0.to, to: $0.from) }, in: last.directory, undoing: true)
     }
 
@@ -614,15 +632,19 @@ extension MainWindowController {
         Task {
             let result = await Task.detached { Result { try MultiRename.perform(renames, in: directory) } }.value
             endActivity(activity)
-            left.clearVisibleMarks()
-            right.clearVisibleMarks()
-            active.reload(focus: active.directory == directory ? renames.first?.to : nil)
-            inactive.reload()
+            isMultiRenaming = false
             switch result {
             case .success:
                 lastMultiRename = undoing ? nil : (directory, renames)
+                // Like the other file operations: marks on entries the quick filter hides stay.
+                left.clearVisibleMarks()
+                right.clearVisibleMarks()
+                active.reload(focus: active.directory == directory ? renames.first?.to : nil)
+                inactive.reload()
             case .failure(let error):
-                // A failed batch is rolled back, so the last successful one can still be undone.
+                // A failed batch is rolled back, so the marks stay and the last successful one can still be undone.
+                active.reload()
+                inactive.reload()
                 showError(error.localizedDescription)
             }
         }
@@ -641,9 +663,9 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(chooseTerminalApp(_:)):
             return validateTerminalApp(menuItem)
         case #selector(multiRename(_:)):
-            return !active.selectedSources.isEmpty
+            return !isMultiRenaming && !active.selectedSources.isEmpty
         case #selector(undoMultiRename(_:)):
-            return lastMultiRename != nil
+            return !isMultiRenaming && lastMultiRename != nil
         default:
             return true
         }

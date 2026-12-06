@@ -201,8 +201,10 @@ public enum SFTP {
         if !files.isEmpty { progress.finish() }
     }
 
-    public static func rename(_ source: URL, to target: URL) throws {
-        try run(source.host!, ["rename \(quote(source.remotePath)) \(quote(target.remotePath))"])
+    /// Servers with OpenSSH's posix-rename replace an existing `target` silently. `replacing: false` asks for
+    /// the plain SFTP rename ("rename -l"), which fails instead.
+    public static func rename(_ source: URL, to target: URL, replacing: Bool = true) throws {
+        try run(source.host!, ["rename \(replacing ? "" : "-l ")\(quote(source.remotePath)) \(quote(target.remotePath))"])
     }
 
     /// Creates `url` and any missing parents.

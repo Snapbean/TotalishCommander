@@ -47,6 +47,10 @@ private func simulate(_ renames: [Rename], existing: [String]) throws -> Set<Str
     // Unknown brackets, an unclosed bracket and an empty pattern are literal.
     #expect(try MultiRename.names(for: [item("a.txt")], rule: rule { $0.pattern = "[X][n][N" }) == ["[X][n][N"])
     #expect(try MultiRename.names(for: [item("a.txt")], rule: rule { $0.pattern = "" }) == [""])
+    // Only the pattern's own dot is dropped before an empty extension, never a dot of the name.
+    #expect(try MultiRename.names(for: [item("file."), item("v1.2", directory: true)], rule: rule { $0.pattern = "[N][E]" }) == ["file.", "v1.2"])
+    #expect(try MultiRename.names(for: [item("file."), item("notes")], rule: rule { $0.pattern = "[N].[E]" }) == ["file.", "notes"])
+    #expect(try MultiRename.names(for: [item("notes")], rule: rule { $0.pattern = "[N]..[E]" }) == ["notes."])
     // A name that itself contains a placeholder is not expanded again.
     #expect(try MultiRename.names(for: [item("[C] [E].txt")], rule: rule { $0.pattern = "[N]-[C].[E]" }) == ["[C] [E]-1.txt"])
 }
@@ -106,6 +110,9 @@ private func simulate(_ renames: [Rename], existing: [String]) throws -> Set<Str
     #expect(problems([("a.txt", "A.TXT")]) == [nil])
     // Names that cannot exist.
     #expect(problems([("a.txt", ""), ("b.txt", "x/y"), ("c.txt", ".."), ("Other.txt", ".")]) == [.invalid, .invalid, .invalid, .invalid])
+    // Control characters: a newline would start a new sftp command.
+    #expect(problems([("a.txt", "x\nrm y"), ("b.txt", "x\ry"), ("c.txt", "x\0y"), ("Other.txt", "tab\there")])
+            == [.invalid, .invalid, .invalid, .invalid])
     // Spaces and special characters are ordinary names.
     #expect(problems([("a.txt", "sp ace 'q' & \"co\".txt"), ("b.txt", " ")]) == [nil, nil])
     // On a case-sensitive folder holding both "x" and "X", renaming one away does not free the other.
@@ -130,8 +137,81 @@ private func simulate(_ renames: [Rename], existing: [String]) throws -> Set<Str
     // A cycle of three plus an unrelated rename.
     #expect(try rename([("a", "b"), ("b", "c"), ("c", "a"), ("x y", "x-y")], existing: ["a", "b", "c", "x y"]) == ["a", "b", "c", "x-y"])
     // Temporary names avoid names that exist or are about to.
-    #expect(try rename([("a", "b"), ("b", "a"), ("c", ".tc-rename-2")], existing: ["a", "b", "c", ".tc-rename-1"])
-            == ["a", "b", ".tc-rename-1", ".tc-rename-2"])
+    #expect(try rename([("a", "b"), ("b", "a"), ("c", "tc-rename-2.tmp")], existing: ["a", "b", "c", "TC-Rename-1.tmp"])
+            == ["a", "b", "TC-Rename-1.tmp", "tc-rename-2.tmp"])
+    // A case-sensitive folder with "x" and "X": taking the other one's name is not a case-only change of
+    // one's own name, so it must not go there directly while the other file still has it.
+    #expect(MultiRename.problems(in: [Rename(from: "X", to: "x"), Rename(from: "x", to: "b")], existing: ["x", "X"]) == [nil, nil])
+    #expect(try rename([("X", "x"), ("x", "b")], existing: ["x", "X"]) == ["x", "b"])
+    #expect(try rename([("x", "b"), ("X", "x")], existing: ["x", "X"]) == ["x", "b"])
+    #expect(try rename([("x", "X"), ("X", "y")], existing: ["x", "X"]) == ["X", "y"])
+    #expect(try rename([("X", "y"), ("x", "X")], existing: ["x", "X"]) == ["X", "y"])
+}
+
+@Test func takesBackDoneStepsWhenOneFails() {
+    struct Failure: LocalizedError { var errorDescription: String? { "connection lost" } }
+    // An in-memory folder; `failing` are the 1-based numbers of the rename calls that fail.
+    func run(_ steps: [Rename], names: Set<String>, failing: Set<Int>) -> (names: Set<String>, error: String?) {
+        var names = names, call = 0
+        do {
+            try MultiRename.run(steps) { step in
+                call += 1
+                if failing.contains(call) || !names.contains(step.from) || names.contains(step.to) { throw Failure() }
+                names.remove(step.from)
+                names.insert(step.to)
+            }
+            return (names, nil)
+        } catch {
+            return (names, error.localizedDescription)
+        }
+    }
+    let swap = MultiRename.steps(for: [Rename(from: "a", to: "b"), Rename(from: "b", to: "a"), Rename(from: "c", to: "d")],
+                                 existing: ["a", "b", "c"])
+    #expect(swap.count == 5)
+    #expect(run(swap, names: ["a", "b", "c"], failing: []) == (["a", "b", "d"], nil))
+    // Whichever step fails, everything is back under its old name and the error is the original one.
+    for step in 1...5 {
+        #expect(run(swap, names: ["a", "b", "c"], failing: [step]) == (["a", "b", "c"], "connection lost"))
+    }
+    // The connection drops in the middle of the swap and stays down: nothing can be put back,
+    // and the message says where the files are now.
+    let stranded = run(swap, names: ["a", "b", "c"], failing: Set(4...9))
+    #expect(stranded.names == ["tc-rename-1.tmp", "tc-rename-2.tmp", "d"])
+    #expect(stranded.error == """
+        connection lost
+
+        Not everything could be put back:
+        "a" is now named "tc-rename-1.tmp".
+        "b" is now named "tc-rename-2.tmp".
+        "c" is now named "d".
+        """)
+    // Only part of the way back fails ("a" is stuck under the name "b", which blocks "b" too):
+    // the files still out of place are reported, the one that was put back is not.
+    let partly = run(swap, names: ["a", "b", "c"], failing: [5, 6])
+    #expect(partly.names == ["b", "tc-rename-2.tmp", "c"])
+    #expect(partly.error == """
+        connection lost
+
+        Not everything could be put back:
+        "a" is now named "b".
+        "b" is now named "tc-rename-2.tmp".
+        """)
+}
+
+@Test func aStepNeverReplacesAFile() throws {
+    let s = try Sandbox()
+    try s.file("a.txt", "A"); try s.file("b.txt", "B"); try s.file("c.txt", "C")
+    _ = try s.dir("dir"); _ = try s.dir("other")
+    #expect(throws: (any Error).self) { try MultiRename.rename(Rename(from: "a.txt", to: "b.txt"), in: s.root) }
+    #expect(throws: (any Error).self) { try MultiRename.rename(Rename(from: "dir", to: "other"), in: s.root) }
+    #expect(throws: (any Error).self) { try MultiRename.rename(Rename(from: "a.txt", to: "other"), in: s.root) }
+    #expect(s.read("a.txt") == "A" && s.read("b.txt") == "B" && s.exists("dir") && s.exists("other"))
+
+    // A file appears under a new name after the folder was checked: the batch stops there and the
+    // rename already done is taken back.
+    let steps = [Rename(from: "a.txt", to: "a2.txt"), Rename(from: "c.txt", to: "b.txt")]
+    #expect(throws: (any Error).self) { try MultiRename.run(steps) { try MultiRename.rename($0, in: s.root) } }
+    #expect(s.read("a.txt") == "A" && s.read("b.txt") == "B" && s.read("c.txt") == "C" && !s.exists("a2.txt"))
 }
 
 @Test func renamesLocalFilesAndUndoes() throws {
@@ -226,4 +306,18 @@ func remoteMultiRename() throws {
     #expect(try names() == [".hidden", "IMG_0007.JPG", "one.txt", "sp ace 'q' & co.txt", "two.txt"])
     #expect(try content(".hidden") == "H")
     #expect(try content("two.txt") == "1")
+
+    // A single step refuses a target that appeared after the check (the server's default rename would replace it).
+    #expect(throws: (any Error).self) { try MultiRename.rename(Rename(from: "one.txt", to: "two.txt"), in: folder) }
+    #expect(throws: (any Error).self) { try MultiRename.rename(Rename(from: "one.txt", to: ".hidden"), in: folder) }
+    #expect(try content("one.txt") == "2")
+    #expect(try content("two.txt") == "1")
+    #expect(try content(".hidden") == "H")
+    // … and so a batch that meets one stops and takes back what it did.
+    let steps = [Rename(from: "IMG_0007.JPG", to: "moved.jpg"), Rename(from: "one.txt", to: "two.txt")]
+    #expect(throws: (any Error).self) { try MultiRename.run(steps) { try MultiRename.rename($0, in: folder) } }
+    #expect(try names() == [".hidden", "IMG_0007.JPG", "one.txt", "sp ace 'q' & co.txt", "two.txt"])
+    // Changing only the case works, whether or not the server tells cases apart.
+    try MultiRename.perform([Rename(from: "one.txt", to: "ONE.txt")], in: folder)
+    #expect(try names().contains("ONE.txt") && !(try names().contains("one.txt")))
 }

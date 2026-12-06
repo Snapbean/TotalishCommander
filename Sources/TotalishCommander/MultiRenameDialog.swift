@@ -6,7 +6,7 @@ import TotalishCore
 @MainActor
 final class MultiRenameDialog: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let items: [FileItem]
-    /// Every name the panel shows, to spot new names that are already taken.
+    /// Every name in the folder, hidden files included, to spot new names that are already taken.
     private let existing: [String]
     private var renames: [Rename] = []
     private var problems: [MultiRename.Problem?] = []
@@ -114,12 +114,17 @@ final class MultiRenameDialog: NSObject, NSTextFieldDelegate, NSTableViewDataSou
     func controlTextDidChange(_ notification: Notification) { update() }
     @objc private func ruleChanged(_ sender: Any?) { update() }
 
-    private var rule: RenameRule {
+    /// The rule as entered, or nil while a counter field is not a whole number.
+    private var rule: RenameRule? {
+        func number(_ field: NSTextField) -> Int? { Int(field.stringValue.trimmingCharacters(in: .whitespaces)) }
+        guard let start = number(counterStart), let step = number(counterStep), let digits = number(counterDigits) else {
+            return nil
+        }
         var rule = RenameRule()
         rule.pattern = pattern.stringValue
-        rule.counterStart = Int(counterStart.stringValue) ?? 1
-        rule.counterStep = Int(counterStep.stringValue) ?? 1
-        rule.counterDigits = Int(counterDigits.stringValue) ?? 1
+        rule.counterStart = start
+        rule.counterStep = step
+        rule.counterDigits = digits
         rule.search = search.stringValue
         rule.replacement = replacement.stringValue
         rule.isRegex = regex.state == .on
@@ -127,28 +132,29 @@ final class MultiRenameDialog: NSObject, NSTextFieldDelegate, NSTableViewDataSou
         return rule
     }
 
-    /// Recomputes the preview; Rename is only possible when something changes and nothing conflicts.
+    /// Recomputes the preview; Rename is only possible when something changes and nothing is wrong.
     private func update() {
-        var message: String
-        var blocked = true
-        do {
-            let names = try MultiRename.names(for: items, rule: rule)
-            renames = zip(items, names).map { Rename(from: $0.name, to: $1) }
-            problems = MultiRename.problems(in: renames, existing: existing)
-            let conflicts = problems.compactMap { $0 }.count
-            let changed = renames.filter { $0.from != $0.to }.count
-            blocked = conflicts > 0
-            message = blocked ? "\(conflicts) of \(items.count) names conflict. Change the rule to rename."
-                              : "\(changed) of \(items.count) names change."
-            alert.buttons[0].isEnabled = !blocked && changed > 0
-        } catch {
-            renames = items.map { Rename(from: $0.name, to: $0.name) }
-            problems = renames.map { _ in nil }
-            message = error.localizedDescription
-            alert.buttons[0].isEnabled = false
+        var failure: String?
+        var names = items.map(\.name)
+        if let rule {
+            do {
+                names = try MultiRename.names(for: items, rule: rule)
+            } catch {
+                failure = error.localizedDescription
+            }
+        } else {
+            failure = "Counter start, step and digits must be whole numbers."
         }
-        status.stringValue = message
-        status.textColor = blocked ? Theme.marked : Theme.dimText
+        renames = zip(items, names).map { Rename(from: $0.name, to: $1) }
+        problems = MultiRename.problems(in: renames, existing: existing)
+        let conflicts = problems.compactMap { $0 }.count
+        let changed = renames.filter { $0.from != $0.to }.count
+        if failure == nil && conflicts > 0 {
+            failure = "\(conflicts) of \(items.count) names conflict. Change the rule to rename."
+        }
+        status.stringValue = failure ?? "\(changed) of \(items.count) names change."
+        status.textColor = failure == nil ? Theme.dimText : Theme.marked
+        alert.buttons[0].isEnabled = failure == nil && changed > 0
         table.reloadData()
     }
 

@@ -94,14 +94,15 @@ public enum MultiRename {
 
     private static func expand(_ pattern: String, for item: FileItem, counter: String, date: String) -> String {
         var result = ""
+        var endsWithPatternDot = false
         var index = pattern.startIndex
         while index < pattern.endIndex {
             let rest = pattern[index...]
             if rest.hasPrefix("[N]") {
                 result += item.baseName
             } else if rest.hasPrefix("[E]") {
-                // "[N].[E]" must not leave a trailing dot on names without an extension.
-                if item.fileExtension.isEmpty && result.hasSuffix(".") { result.removeLast() }
+                // "[N].[E]" must not leave its dot on names without an extension. A dot of the name itself stays.
+                if item.fileExtension.isEmpty && endsWithPatternDot { result.removeLast() }
                 result += item.fileExtension
             } else if rest.hasPrefix("[C]") {
                 result += counter
@@ -109,9 +110,11 @@ public enum MultiRename {
                 result += date
             } else {
                 result.append(pattern[index])
+                endsWithPatternDot = pattern[index] == "."
                 index = pattern.index(after: index)
                 continue
             }
+            endsWithPatternDot = false
             index = pattern.index(index, offsetBy: 3)
         }
         return result
@@ -143,7 +146,9 @@ public enum MultiRename {
         return renames.map { rename in
             let name = rename.to
             if name == rename.from { return nil }
-            if name.isEmpty || name == "." || name == ".." || name.contains("/") || name.contains("\0") { return .invalid }
+            // Control characters (newline, NUL…) would also break the sftp batch commands.
+            let hasControl = name.unicodeScalars.contains { $0.properties.generalCategory == .control }
+            if name.isEmpty || name == "." || name == ".." || name.contains("/") || hasControl { return .invalid }
             if targets[key(name), default: 0] > 1 { return .duplicate }
             if occupied[key(name), default: 0] > 0 { return .exists }
             return nil
@@ -154,19 +159,22 @@ public enum MultiRename {
     /// is still the old name of another one takes a detour over a temporary name, which resolves swaps and chains.
     static func steps(for renames: [Rename], existing: [String]) -> [Rename] {
         let changes = renames.filter { $0.from != $0.to }
-        let sources = Set(changes.map { key($0.from) })
+        var sources: [String: Int] = [:]
+        for change in changes { sources[key(change.from), default: 0] += 1 }
         var taken = Set((existing + changes.map(\.to)).map(key))
         var aside: [Rename] = [], direct: [Rename] = [], back: [Rename] = []
         for change in changes {
-            // A name that only changes its case is its own old name: no detour.
-            guard sources.contains(key(change.to)), key(change.to) != key(change.from) else {
+            // A name that only changes its case is its own old name: no detour. Unless the folder is
+            // case-sensitive and holds a second file with these letters ("x" and "X") that is renamed too.
+            let ownName = key(change.to) == key(change.from) && sources[key(change.from)] == 1
+            guard sources[key(change.to)] != nil, !ownName else {
                 direct.append(change)
                 continue
             }
             var number = 0, temporary = ""
             repeat {
                 number += 1
-                temporary = ".tc-rename-\(number)"
+                temporary = "tc-rename-\(number).tmp" // not hidden: easy to find should it ever be left behind
             } while !taken.insert(key(temporary)).inserted
             aside.append(Rename(from: change.from, to: temporary))
             back.append(Rename(from: temporary, to: change.to))
@@ -174,13 +182,20 @@ public enum MultiRename {
         return aside + direct + back
     }
 
-    /// Renames inside `directory` (local or remote). The folder is listed again first, hidden files included,
-    /// and nothing is renamed unless every rename is free of problems, so no file is ever overwritten.
-    /// If a step fails, the steps already done are taken back. Blocks: run it off the main thread.
-    public static func perform(_ renames: [Rename], in directory: URL) throws {
+    /// Every name in `directory` (local or remote), hidden files included. Blocks.
+    public static func existingNames(in directory: URL) throws -> [String] {
         let listing = directory.isRemote ? try SFTP.list(directory, showHidden: true)
                                          : try DirectoryLister.list(directory, showHidden: true)
-        let existing = listing.filter { !$0.isParentLink }.map(\.name)
+        return listing.filter { !$0.isParentLink }.map(\.name)
+    }
+
+    /// Renames inside `directory` (local or remote). The folder is listed again first, hidden files included,
+    /// and nothing is renamed unless every rename is free of problems. Each step then refuses a target that
+    /// appeared in the meantime, so no file is overwritten. The one exception: changing only the case of a
+    /// name on a remote machine uses a rename that would replace a file created under that name since the listing.
+    /// If a step fails, the steps already done are taken back. Blocks: run it off the main thread.
+    public static func perform(_ renames: [Rename], in directory: URL) throws {
+        let existing = try existingNames(in: directory)
         let present = Set(existing)
         if let missing = renames.first(where: { !present.contains($0.from) }) {
             throw SFTPError(message: "\"\(missing.from)\" no longer exists.")
@@ -191,17 +206,41 @@ public enum MultiRename {
             }
         }
 
+        try run(steps(for: renames, existing: existing)) { try rename($0, in: directory) }
+    }
+
+    /// One step. Fails when the target exists.
+    static func rename(_ step: Rename, in directory: URL) throws {
+        let source = directory.child(step.from), target = directory.child(step.to)
+        if directory.isRemote {
+            // On a case-insensitive server the non-replacing rename sees a case-only change as "exists".
+            try SFTP.rename(source, to: target, replacing: key(step.from) == key(step.to))
+        } else {
+            try FileManager.default.moveItem(at: source, to: target)
+        }
+    }
+
+    /// Runs the steps in order. When one fails, the steps already done are taken back in reverse order;
+    /// if that fails too (say the connection is gone), the error names every file left under another name.
+    static func run(_ steps: [Rename], rename: (Rename) throws -> Void) throws {
         var done: [Rename] = []
+        var original: [String: String] = [:] // current name → original name, for every file touched
+        func record(_ step: Rename) { original[step.to] = original.removeValue(forKey: step.from) ?? step.from }
         do {
-            for step in steps(for: renames, existing: existing) {
-                try Transfers.rename(directory.child(step.from), to: directory.child(step.to))
+            for step in steps {
+                try rename(step)
                 done.append(step)
+                record(step)
             }
         } catch {
             for step in done.reversed() {
-                try? Transfers.rename(directory.child(step.to), to: directory.child(step.from))
+                let back = Rename(from: step.to, to: step.from)
+                if (try? rename(back)) != nil { record(back) }
             }
-            throw error
+            let stranded = original.filter { $0.key != $0.value }.map { "\"\($0.value)\" is now named \"\($0.key)\"." }
+            guard !stranded.isEmpty else { throw error }
+            throw SFTPError(message: error.localizedDescription + "\n\nNot everything could be put back:\n"
+                            + stranded.sorted().joined(separator: "\n"))
         }
     }
 }
