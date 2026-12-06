@@ -9,6 +9,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// Descriptions of running background work; the newest one is shown in the title bar.
     private var activities: [(id: UUID, text: String)] = []
     private let progressList = TransferProgressList()
+    let commandBar = CommandBar()
     private var started = false
     /// Where each remote machine was last browsed this session, so reopening it returns there.
     private var lastRemoteDirectory: [String: URL] = [:]
@@ -91,10 +92,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             ("F8", "Delete", #selector(deleteFiles(_:))),
             ("⌥F1", "Left", #selector(chooseLeftLocation(_:))),
             ("⌥F2", "Right", #selector(chooseRightLocation(_:))),
+            ("F9", "Terminal", #selector(openTerminal(_:))),
         ])
+        commandBar.onCommit = { [weak self] in self?.runCommand($0) }
 
         let content = NSView()
-        for v in [split, progressList, bar] {
+        for v in [split, progressList, commandBar, bar] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
@@ -105,7 +108,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             progressList.topAnchor.constraint(equalTo: split.bottomAnchor),
             progressList.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
             progressList.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
-            bar.topAnchor.constraint(equalTo: progressList.bottomAnchor, constant: 8),
+            commandBar.topAnchor.constraint(equalTo: progressList.bottomAnchor, constant: 8),
+            commandBar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
+            commandBar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            bar.topAnchor.constraint(equalTo: commandBar.bottomAnchor, constant: 6),
             bar.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
             bar.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
@@ -446,14 +452,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     // MARK: - Helpers
 
-    private func beginActivity(_ description: String) -> UUID {
+    func beginActivity(_ description: String) -> UUID {
         let id = UUID()
         activities.append((id, description))
         window?.subtitle = description
         return id
     }
 
-    private func endActivity(_ id: UUID) {
+    func endActivity(_ id: UUID) {
         activities.removeAll { $0.id == id }
         window?.subtitle = activities.last?.text ?? ""
     }

@@ -43,6 +43,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘⇧G | The same go-to list for the active panel: type parts of a visited folder (`dev tot`) or a path (`~`, relative paths, file paths, `host:/path`) |
 | ⌘⇧H | Home |
 | ⌘= | Show the active panel's folder in the other panel |
+| F9 | Open a terminal in the active panel's folder (remote: `ssh` to the machine, in that folder) |
+| ⇧F9 | Command bar: type a command, Return runs it in the active panel's folder, Esc goes back to the panel |
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for existing
 files you choose Overwrite, Skip Existing or Cancel.
@@ -67,6 +69,15 @@ The visited folders live in a plain-text file, `~/Library/Application Support/To
 edit or delete lines and save, the app re-reads it the next time it is needed.
 
 View → Appearance switches between System (follow macOS), Light and Dark; the choice is remembered.
+
+Commands → Terminal App chooses what F9 opens: Terminal, Ghostty, iTerm or kitty (only installed ones can be
+picked); the choice is remembered. For a remote panel the terminal runs `ssh -t <host>` and starts the
+machine's login shell in the panel's folder.
+
+The command bar above the function keys runs one line in your login shell (remote panels: in the machine's
+shell over `ssh`), in the active panel's folder. Both panels refresh when it finishes; whatever it printed,
+and a failing exit status, are shown in a dialog. Commands get no terminal and no input, so use F9 for
+anything interactive or long-running. Remote machines need a POSIX-like shell (sh, bash, zsh, fish).
 
 ## Remote machines (Tailscale)
 

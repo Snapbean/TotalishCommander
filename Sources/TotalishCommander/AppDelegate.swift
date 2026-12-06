@@ -1,4 +1,5 @@
 import AppKit
+import TotalishCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var windowController: MainWindowController?
@@ -110,6 +111,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         go.addItem(withTitle: "Home", action: #selector(MainWindowController.goHome(_:)), keyEquivalent: "H")
         go.addItem(withTitle: "Same Folder in Other Panel", action: #selector(MainWindowController.syncOtherPanel(_:)), keyEquivalent: "=")
         main.addItem(submenu: go, title: "Go")
+
+        let commands = NSMenu(title: "Commands")
+        commands.addItem(item("Open Terminal Here", #selector(MainWindowController.openTerminal(_:)), fkey: NSF9FunctionKey))
+        commands.addItem(item("Run Command…", #selector(MainWindowController.focusCommandBar(_:)),
+                              fkey: NSF9FunctionKey, modifiers: .shift))
+        let terminals = NSMenu()
+        for app in Terminal.apps {
+            terminals.addItem(withTitle: app.name, action: #selector(MainWindowController.chooseTerminalApp(_:)), keyEquivalent: "")
+                .representedObject = app.bundleIdentifier
+        }
+        commands.addItem(submenu: terminals, title: "Terminal App")
+        main.addItem(submenu: commands, title: "Commands")
 
         return main
     }
