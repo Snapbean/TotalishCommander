@@ -43,6 +43,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for existing
 files you choose Overwrite, Skip Existing or Cancel.
 
+View → Appearance switches between System (follow macOS), Light and Dark; the choice is remembered.
+
 ## Remote machines (Tailscale)
 
 ⌥F1 / ⌥F2 list the machines on your tailnet (`tailscale status`), online ones first. Picking one

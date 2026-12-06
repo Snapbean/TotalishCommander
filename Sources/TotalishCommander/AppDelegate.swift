@@ -1,9 +1,16 @@
 import AppKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var windowController: MainWindowController?
 
+    /// Stored appearance choice; anything else (or nothing) means "follow the system".
+    private static let appearanceKey = "appearance"
+    private static let appearances: [(title: String, value: String, name: NSAppearance.Name?)] = [
+        ("System", "system", nil), ("Light", "light", .aqua), ("Dark", "dark", .darkAqua),
+    ]
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        applyAppearance()
         NSApp.mainMenu = buildMenu()
         let wc = MainWindowController()
         wc.showWindow(nil)
@@ -13,6 +20,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    private var appearanceChoice: String {
+        UserDefaults.standard.string(forKey: Self.appearanceKey) ?? "system"
+    }
+
+    private func applyAppearance() {
+        let name = Self.appearances.first { $0.value == appearanceChoice }?.name
+        NSApp.appearance = name.flatMap(NSAppearance.init(named:))
+    }
+
+    @objc func chooseAppearance(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.representedObject as? String, forKey: Self.appearanceKey)
+        applyAppearance()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(chooseAppearance(_:)) {
+            menuItem.state = menuItem.representedObject as? String == appearanceChoice ? .on : .off
+        }
+        return true
+    }
 
     private func buildMenu() -> NSMenu {
         let main = NSMenu()
@@ -55,6 +83,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(withTitle: "Refresh", action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")
         view.addItem(withTitle: "Show Hidden Files", action: #selector(MainWindowController.toggleHidden(_:)), keyEquivalent: ".")
             .keyEquivalentModifierMask = [.command, .shift]
+        view.addItem(.separator())
+        let appearance = NSMenu()
+        for choice in Self.appearances {
+            let item = appearance.addItem(withTitle: choice.title, action: #selector(chooseAppearance(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.value
+        }
+        view.addItem(submenu: appearance, title: "Appearance")
         main.addItem(submenu: view, title: "View")
 
         let go = NSMenu(title: "Go")
