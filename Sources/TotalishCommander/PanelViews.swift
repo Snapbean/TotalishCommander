@@ -47,6 +47,11 @@ final class FileTableView: NSTableView {
         commandDelegate?.tableMarkAll(self)
     }
 
+    /// NSTableView disables Select All for a single-selection table; here it marks all files.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        item.action == #selector(selectAll(_:)) || super.validateUserInterfaceItem(item)
+    }
+
     var visibleRowCount: Int {
         max(1, Int(visibleRect.height / (rowHeight + intercellSpacing.height)) - 1)
     }
