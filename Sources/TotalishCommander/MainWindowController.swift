@@ -363,7 +363,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// ⌘.: cancel the most recently started copy/move.
     @objc func cancelTransfer(_ sender: Any?) {
-        if !progressList.cancelNewest() { NSSound.beep() }
+        if !progressList.cancelNewest() && !cancelCommand() { NSSound.beep() }
     }
 
     @objc func markAll(_ sender: Any?) { active.markAll() }

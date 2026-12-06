@@ -36,7 +36,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⇧F6 | Rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
-| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar) |
+| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running, the most recent command-bar command |
 | ⌥F1 / ⌥F2 | Go to, for the left / right panel: This Mac, volumes, Tailscale machines, visited folders, or a typed path |
 | ⌘R | Refresh |
 | ⌘⇧. | Show / hide hidden files |
@@ -72,12 +72,15 @@ View → Appearance switches between System (follow macOS), Light and Dark; the 
 
 Commands → Terminal App chooses what F9 opens: Terminal, Ghostty, iTerm or kitty (only installed ones can be
 picked); the choice is remembered. For a remote panel the terminal runs `ssh -t <host>` and starts the
-machine's login shell in the panel's folder.
+machine's login shell in the panel's folder. Tested with Terminal and kitty; Ghostty and iTerm are untested.
+kitty asks before it runs the ssh script.
 
 The command bar above the function keys runs one line in your login shell (remote panels: in the machine's
-shell over `ssh`), in the active panel's folder. Both panels refresh when it finishes; whatever it printed,
-and a failing exit status, are shown in a dialog. Commands get no terminal and no input, so use F9 for
-anything interactive or long-running. Remote machines need a POSIX-like shell (sh, bash, zsh, fish).
+shell over `ssh`), in the active panel's folder. Both panels refresh when it finishes; whatever it printed
+(up to 1 MB), and a failing exit status, are shown in a dialog. Commands get no terminal and no input, so use
+F9 for anything interactive. ⌘. or quitting the app terminates a running command; something a local command
+started in the background (`server &`) keeps running after the command line is done. Remote machines need a
+POSIX-like shell (sh, bash, zsh, fish).
 
 ## Remote machines (Tailscale)
 

@@ -5,6 +5,8 @@ import TotalishCore
 final class CommandBar: NSTextField, NSTextFieldDelegate {
     /// Called with the trimmed line (possibly empty) on Return, and with nil on Escape.
     var onCommit: ((String?) -> Void)?
+    /// The commands still running, newest last. ⌘. cancels the newest; quitting the app cancels them all.
+    var running: [TransferProgress] = []
 
     init() {
         super.init(frame: .zero)
@@ -12,6 +14,10 @@ final class CommandBar: NSTextField, NSTextFieldDelegate {
         placeholderString = "Run a command in the active panel's folder (⇧F9)"
         focusRingType = .none
         delegate = self
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.running.forEach { $0.cancel() } }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -68,7 +74,7 @@ extension MainWindowController: NSMenuItemValidation {
             return showError("\(terminal.name) is not installed.")
         }
         do {
-            let target = try Terminal.target(for: directory)
+            let target = try Terminal.target(for: directory, with: terminal)
             NSWorkspace.shared.open([target], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                 guard let error else { return }
                 Task { @MainActor in
@@ -91,11 +97,15 @@ extension MainWindowController: NSMenuItemValidation {
         window?.makeFirstResponder(active.table)
         guard let command, !command.isEmpty else { return }
         let directory = active.directory
-        let activity = beginActivity("Running \(command) in \(directory.displayPath) …")
+        let activity = beginActivity("Running \(command) in \(directory.displayPath) … (⌘. cancels)")
+        let progress = TransferProgress()
+        commandBar.running.append(progress)
         Task {
-            let result = await Task.detached { Result { try Shell.run(command, in: directory) } }.value
+            let result = await Task.detached { Result { try Shell.run(command, in: directory, progress: progress) } }.value
+            commandBar.running.removeAll { $0 === progress }
             endActivity(activity)
             refresh(nil)
+            if progress.isCancelled { return }
             switch result {
             case .success(let finished):
                 if finished.status != 0 || !finished.output.isEmpty { showOutput(finished, of: command) }
@@ -103,6 +113,13 @@ extension MainWindowController: NSMenuItemValidation {
                 showError("Cannot run \(command) in \(directory.displayPath):\n\(error.localizedDescription)")
             }
         }
+    }
+
+    /// ⌘. when no transfer is running: terminates the most recently started command.
+    func cancelCommand() -> Bool {
+        guard let newest = commandBar.running.last else { return false }
+        newest.cancel()
+        return true
     }
 
     private func showOutput(_ result: ShellOutput, of command: String) {
