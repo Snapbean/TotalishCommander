@@ -92,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.addItem(withTitle: "Sort by Extension", action: #selector(MainWindowController.sortByExtension(_:)), keyEquivalent: "2")
         view.addItem(withTitle: "Sort by Size", action: #selector(MainWindowController.sortBySize(_:)), keyEquivalent: "3")
         view.addItem(withTitle: "Sort by Date", action: #selector(MainWindowController.sortByDate(_:)), keyEquivalent: "4")
+        view.addItem(withTitle: "Calculate Folder Sizes", action: #selector(MainWindowController.calculateFolderSizes(_:)), keyEquivalent: "\r")
+            .keyEquivalentModifierMask = [.option, .shift]
         view.addItem(.separator())
         view.addItem(withTitle: "Refresh", action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")
         view.addItem(withTitle: "Show Hidden Files", action: #selector(MainWindowController.toggleHidden(_:)), keyEquivalent: ".")

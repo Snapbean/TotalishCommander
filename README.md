@@ -22,7 +22,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ↑ ↓ / Home End / PgUp PgDn | Move cursor |
 | Return, ⌘↓ | Open folder / open file in default app |
 | Backspace, ⌘↑ | Parent folder (cursor lands on the folder you left) |
-| Space | Mark / unmark file, move down |
+| Space | Mark / unmark file, move down; marking a folder also calculates its size |
+| ⌥⇧Return | Calculate the size of every folder shown in the active panel |
 | ⌘A / ⌘⇧A | Mark all / unmark all |
 | ⌘S / ⌘D, Num+ / Num− | Mark / unmark the files matching a pattern (`*.jpg`, `report-*`) |
 | ⌘I, Num* | Invert the marks |
@@ -38,7 +39,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘Z | Undo the last multi-rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
-| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued, the most recent command-bar command |
+| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued, the most recent command-bar command; with neither, the folder-size calculations |
 | ⌘P | Pause the running copy/move; when none is running, resume the first paused one (or click Pause / Resume on a progress bar) |
 | ⌥F1 / ⌥F2 | Go to, for the left / right panel: This Mac, volumes, Tailscale machines, visited folders, or a typed path |
 | ⌘R | Refresh |
@@ -75,6 +76,16 @@ field stays at the bottom of the panel and the status line says how many entries
 the status line, type-to-jump and F5 / F6 / F8 then work on the visible entries only. Marks on hidden
 entries are kept, also across a copy, move or delete, and count again once the filter is cleared; only
 ⌘⇧A removes them too. Esc, or Edit → Clear Filter, removes the filter, and so does changing the folder.
+
+Folder sizes are calculated on request, in the background: Space on a folder, or ⌥⇧Return (View → Calculate
+Folder Sizes) for all folders the panel shows, so with a quick filter only the ones it lets through. The Size
+column shows `…` while a folder is being measured and then its size instead of `<DIR>`; the status line counts
+it, and sorting by size (⌘3) orders the folders by it, the ones not measured counting as the smallest. The
+size is the space the folder takes up on disk, like `du`, not the sum of the file lengths; what you may not
+read is left out, and a file with several hard links counts once per link on this Mac. ⌘. stops the
+calculations. A size is as old as the listing: whenever the panel is listed again (⌘R, after a copy, move,
+delete or command, when the app comes back to the front) the sizes are dropped rather than shown stale, and
+leaving the folder also stops what is still being calculated.
 
 Multi-rename (⌃M) builds each new name in three steps and shows old → new names as you type:
 
@@ -139,13 +150,15 @@ and Windows (OpenSSH Server).
   and to the day where the listing shows no time (files older than half a year, or dated ahead of
   this Mac's clock).
 - F7, ⇧F6, ⌃M (with its undo) and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
+- Folder sizes (Space, ⌥⇧Return) come from `du -sk` run on the machine over `ssh`, one folder at a time.
+  Needs a POSIX-like shell and `du` there; on a machine without them (Windows) you get a message instead of a size.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.
 - Remote panels aren't restored at launch.
 
 Remote integration test (opt-in, works in a scratch folder under `/tmp`):
 `TC_REMOTE_TEST_HOST=workserver swift test --filter remoteRoundTrip`
-(pause and resume: `--filter remoteTransferResumes`)
+(pause and resume: `--filter remoteTransferResumes`; folder sizes: `--filter remoteFolderSize`)
 
 **Function keys:** on Mac keyboards, F5–F8 need `fn` unless *System Settings → Keyboard → Keyboard
 Shortcuts → Function Keys → Use F1, F2, etc. keys as standard function keys* is on.

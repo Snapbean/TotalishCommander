@@ -5,7 +5,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private let left: PanelController
     private let right: PanelController
     private(set) var active: PanelController
-    private var inactive: PanelController { active === left ? right : left }
+    var inactive: PanelController { active === left ? right : left }
     /// Descriptions of running background work; the newest one is shown in the title bar.
     private var activities: [(id: UUID, text: String)] = []
     private let progressList = TransferProgressList()
@@ -379,7 +379,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// ⌘.: cancel the most recently started copy/move.
     @objc func cancelTransfer(_ sender: Any?) {
-        if transfers.cancelNewest() { return }
+        // The folder-size calculations go first: they are what the title bar says ⌘. cancels.
+        if cancelFolderSizes() || transfers.cancelNewest() { return }
         // A cancelled transfer that is still winding down keeps ⌘. to itself: other work is only
         // cancelled when there are no transfers at all.
         if !transfers.jobs.isEmpty || !cancelCommand() { NSSound.beep() }
@@ -689,6 +690,8 @@ extension MainWindowController: NSMenuItemValidation {
             return resumes || transfers.pausable != nil
         case #selector(cancelTransfer(_:)):
             return !transfers.jobs.isEmpty || !commandBar.running.isEmpty
+        case #selector(calculateFolderSizes(_:)):
+            return !visibleFolders.isEmpty
         default:
             return true
         }

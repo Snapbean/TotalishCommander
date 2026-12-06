@@ -11,6 +11,8 @@ protocol PanelControllerDelegate: AnyObject {
     func panelDidChangeSort(_ panel: PanelController)
     func panelCursorDidMove(_ panel: PanelController)
     func panelRequestsOpenRemoteFile(_ panel: PanelController, _ item: FileItem)
+    func beginActivity(_ description: String) -> UUID
+    func endActivity(_ id: UUID)
     func showError(_ message: String)
 }
 
@@ -27,6 +29,12 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private(set) var marked: Set<URL> = []
     var showHidden = false
     private(set) var sortOrder: FileSortOrder
+    /// Folder sizes calculated with Space or ⌥⇧Return, by URL. Forgotten whenever the folder is listed again.
+    private(set) var folderSizes: [URL: Int64] = [:]
+    /// Folders whose size is being calculated, or waiting for it.
+    private var sizesPending: Set<URL> = []
+    /// The calculations under way, for cancelling them.
+    private var sizeRuns: [TransferProgress] = []
 
     let table = FileTableView()
     private let header = PanelHeaderView()
@@ -213,6 +221,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             filter = ""
             closeFilterField()
         }
+        if changed { cancelSizing() }
+        folderSizes = [:] // the listing is new, the sizes might not be true any more
         allItems = list
         items = visible(list)
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
@@ -257,7 +267,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         sortOrder = order
         delegate?.panelDidChangeSort(self)
         let cursorName = cursorItem?.name
-        allItems = order.sorted(allItems)
+        allItems = order.sorted(allItems, folderSizes: folderSizes)
         items = visible(allItems)
         table.reloadData()
         table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0)
@@ -382,11 +392,77 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let markedDirs = dirs.filter { marked.contains($0.url) }
         let fmt = Self.sizeFormatter
         let hidden = allItems.count - items.count
+        // A folder counts with its size once that has been calculated.
+        let bytes = { (list: [FileItem]) in list.reduce(0) { $0 + ($1.isDirectory ? self.folderSizes[$1.url] ?? 0 : $1.size) } }
         status.stringValue = (!isFiltering ? "" :"Filter \"\(filter)\" hides \(hidden): ") + String(
             format: "%@ / %@ in %d / %d file(s), %d / %d dir(s)",
-            fmt.string(fromByteCount: markedFiles.reduce(0) { $0 + $1.size }),
-            fmt.string(fromByteCount: files.reduce(0) { $0 + $1.size }),
+            fmt.string(fromByteCount: bytes(markedFiles + markedDirs)),
+            fmt.string(fromByteCount: bytes(files + dirs)),
             markedFiles.count, files.count, markedDirs.count, dirs.count)
+    }
+
+    // MARK: - Folder sizes
+
+    /// Calculates the sizes of `folders` in the background, one after the other, and shows each as it arrives.
+    func calculateSizes(of folders: [URL]) {
+        let folders = folders.filter { !sizesPending.contains($0) }
+        guard !folders.isEmpty else { return }
+        sizesPending.formUnion(folders)
+        redrawRows()
+        let progress = TransferProgress()
+        sizeRuns.append(progress)
+        let what = folders.count == 1 ? "\"\(folders[0].lastPathComponent)\"" : "\(folders.count) folders"
+        let activity = delegate?.beginActivity("Calculating the size of \(what) … (⌘. cancels)")
+        Task {
+            var errors: [String] = []
+            for folder in folders {
+                let result = await Task.detached { Result { try FolderSize.measure(folder, progress: progress) } }.value
+                // Cancelled with ⌘. or by leaving the folder: `cancelSizing` has tidied up already.
+                if progress.isCancelled { break }
+                sizesPending.remove(folder)
+                switch result {
+                case .success(let size): folderSizes[folder] = size
+                case .failure(let error): errors.append("\(folder.lastPathComponent): \(error.localizedDescription)")
+                }
+                showSizes()
+            }
+            sizeRuns.removeAll { $0 === progress }
+            if let activity { delegate?.endActivity(activity) }
+            if !errors.isEmpty {
+                let more = errors.count > 15 ? "\n…and \(errors.count - 15) more" : ""
+                delegate?.showError("Cannot calculate the size of:\n" + errors.prefix(15).joined(separator: "\n") + more)
+            }
+        }
+    }
+
+    /// Stops the calculations under way; false when there are none.
+    @discardableResult
+    func cancelSizing() -> Bool {
+        guard !sizeRuns.isEmpty else { return false }
+        sizeRuns.forEach { $0.cancel() }
+        sizeRuns = []
+        sizesPending = []
+        redrawRows()
+        return true
+    }
+
+    /// Shows the sizes as they are now. Sorted by size the rows move; the cursor stays on its file.
+    private func showSizes() {
+        if sortOrder.key == .size {
+            let cursorName = cursorItem?.name
+            allItems = sortOrder.sorted(allItems, folderSizes: folderSizes)
+            items = visible(allItems)
+            table.reloadData()
+            table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0)
+        } else {
+            redrawRows()
+        }
+        updateStatus()
+    }
+
+    /// Redraws the rows in place. Unlike `reloadData()` this leaves the cursor where it is.
+    private func redrawRows() {
+        table.reloadData(forRowIndexes: IndexSet(0..<table.numberOfRows), columnIndexes: IndexSet(0..<table.numberOfColumns))
     }
 
     // MARK: - FileTableViewDelegate
@@ -406,6 +482,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard let item = cursorItem else { return }
         if !item.isParentLink {
             if marked.contains(item.url) { marked.remove(item.url) } else { marked.insert(item.url) }
+            if item.isDirectory, marked.contains(item.url), folderSizes[item.url] == nil { calculateSizes(of: [item.url]) }
             table.reloadData(forRowIndexes: [row], columnIndexes: IndexSet(0..<table.numberOfColumns))
             updateStatus()
         }
@@ -427,6 +504,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let id = tableColumn?.identifier else { return nil }
         let item = items[row]
+        let folderSize = sizesPending.contains(item.url) ? nil : folderSizes[item.url]
         let cell = makeCell(id, withIcon: id.rawValue == "name")
         let tf = cell.textField!
         tf.font = Theme.font
@@ -445,13 +523,17 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         case "ext":
             tf.stringValue = item.fileExtension
         case "size":
-            tf.stringValue = item.isDirectory ? "<DIR>" : Self.sizeFormatter.string(fromByteCount: item.size)
+            if item.isDirectory, folderSize == nil {
+                tf.stringValue = sizesPending.contains(item.url) ? "…" : "<DIR>"
+            } else {
+                tf.stringValue = Self.sizeFormatter.string(fromByteCount: folderSize ?? item.size)
+            }
         case "date":
             tf.stringValue = item.modified.map(Self.dateFormatter.string(from:)) ?? ""
         default:
             break
         }
-        cell.isDimmed = item.isHidden || id.rawValue == "date" || (id.rawValue == "size" && item.isDirectory)
+        cell.isDimmed = item.isHidden || id.rawValue == "date" || (id.rawValue == "size" && item.isDirectory && folderSize == nil)
         cell.isMarked = marked.contains(item.url)
         return cell
     }

@@ -70,30 +70,32 @@ public struct FileSortOrder: Equatable, Sendable {
 
     /// Orders items: ".." first, then directories, then files. Directories have no extension or size,
     /// so for those keys they fall back to name. Ties are broken by name.
-    public func sorted(_ items: [FileItem]) -> [FileItem] {
+    /// A directory in `folderSizes` (by URL) has that size; the others count as smaller than all of those.
+    public func sorted(_ items: [FileItem], folderSizes: [URL: Int64] = [:]) -> [FileItem] {
         let parent = items.filter(\.isParentLink)
         let dirs = items.filter { $0.isDirectory && !$0.isParentLink }
         let files = items.filter { !$0.isDirectory }
-        return parent + sortGroup(dirs) + sortGroup(files)
+        return parent + sortGroup(dirs, folderSizes) + sortGroup(files, folderSizes)
     }
 
-    private func sortGroup(_ group: [FileItem]) -> [FileItem] {
+    private func sortGroup(_ group: [FileItem], _ folderSizes: [URL: Int64]) -> [FileItem] {
         group.sorted { a, b in
-            var result = compare(a, b)
+            var result = compare(a, b, folderSizes)
             if result == .orderedSame { result = a.name.localizedStandardCompare(b.name) }
             return ascending ? result == .orderedAscending : result == .orderedDescending
         }
     }
 
-    private func compare(_ a: FileItem, _ b: FileItem) -> ComparisonResult {
+    private func compare(_ a: FileItem, _ b: FileItem, _ folderSizes: [URL: Int64]) -> ComparisonResult {
         switch key {
         case .name:
             return a.name.localizedStandardCompare(b.name)
         case .ext:
             return a.fileExtension.localizedStandardCompare(b.fileExtension)
         case .size:
-            guard !a.isDirectory else { return .orderedSame }
-            return a.size == b.size ? .orderedSame : (a.size < b.size ? .orderedAscending : .orderedDescending)
+            let sa = a.isDirectory ? folderSizes[a.url] ?? -1 : a.size
+            let sb = b.isDirectory ? folderSizes[b.url] ?? -1 : b.size
+            return sa == sb ? .orderedSame : (sa < sb ? .orderedAscending : .orderedDescending)
         case .date:
             let da = a.modified ?? .distantPast, db = b.modified ?? .distantPast
             return da == db ? .orderedSame : (da < db ? .orderedAscending : .orderedDescending)
