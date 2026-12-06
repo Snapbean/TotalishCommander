@@ -1,7 +1,40 @@
 import Foundation
 
-/// Remote locations are `sftp://host/path` URLs; local ones are file URLs.
+/// Remote locations are `sftp://host/path` URLs; local ones are file URLs. The inside of an archive on
+/// this Mac is `archive:/Users/mira/a.zip/docs/b.txt?2`: the path of the archive file followed by the
+/// path inside it, and the number of components that lie inside.
 public extension URL {
+    /// `path` inside the archive `file`; empty for its top level.
+    static func archive(_ file: URL, path: String = "") -> URL {
+        let inner = path.split(separator: "/")
+        var c = URLComponents()
+        c.scheme = "archive"
+        c.path = ([file.path] + inner.map(String.init)).joined(separator: "/")
+        c.query = String(inner.count)
+        return c.url!
+    }
+
+    var isArchive: Bool { scheme == "archive" }
+
+    private var archiveDepth: Int { Int(query ?? "") ?? 0 }
+
+    /// The archive file a location inside an archive belongs to.
+    var archiveFile: URL {
+        URL(fileURLWithPath: "/" + path.split(separator: "/").dropLast(archiveDepth).joined(separator: "/"),
+            isDirectory: false)
+    }
+
+    /// The path inside the archive, without a leading slash; empty at its top level.
+    var archivePath: String {
+        path.split(separator: "/").suffix(archiveDepth).joined(separator: "/")
+    }
+
+    /// Not a file on this Mac's disk: opening or previewing it takes a temporary copy.
+    var needsLocalCopy: Bool { isRemote || isArchive }
+
+    /// The folder on disk to work in: inside an archive that is the folder holding the archive.
+    var diskFolder: URL { isArchive ? archiveFile.deletingLastPathComponent() : self }
+
     static func remote(host: String, path: String) -> URL {
         var c = URLComponents()
         c.scheme = "sftp"
@@ -25,6 +58,11 @@ public extension URL {
 
     /// Parent directory, or nil at the root.
     var parentDirectory: URL? {
+        if isArchive {
+            // The top level of an archive leads back to the folder the archive is in.
+            let inner = archivePath
+            return inner.isEmpty ? diskFolder : .archive(archiveFile, path: (inner as NSString).deletingLastPathComponent)
+        }
         if isRemote {
             let p = remotePath
             guard p != "/" else { return nil }
@@ -35,8 +73,9 @@ public extension URL {
     }
 
     func child(_ name: String) -> URL {
-        isRemote ? .remote(host: host!, path: (remotePath as NSString).appendingPathComponent(name))
-                 : appendingPathComponent(name)
+        if isArchive { return .archive(archiveFile, path: (archivePath as NSString).appendingPathComponent(name)) }
+        return isRemote ? .remote(host: host!, path: (remotePath as NSString).appendingPathComponent(name))
+                        : appendingPathComponent(name)
     }
 }
 
@@ -44,8 +83,10 @@ public enum Location {
     /// Resolves user input against the panel's current directory:
     /// - "host:/path" opens a remote location ("host:" alone means its root),
     /// - absolute and relative paths stay on the current machine,
-    /// - "~" expands to the local home folder for local panels.
+    /// - "~" expands to the local home folder for local panels,
+    /// - inside an archive, paths are relative to the folder that holds the archive.
     public static func parse(_ input: String, relativeTo base: URL) -> URL {
+        let base = base.diskFolder
         if let match = input.firstMatch(of: /^([A-Za-z0-9][A-Za-z0-9._-]+):(.*)$/) {
             let path = String(match.2)
             return .remote(host: String(match.1), path: normalize(path.isEmpty ? "/" : path))

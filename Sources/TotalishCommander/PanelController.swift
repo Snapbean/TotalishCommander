@@ -194,7 +194,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     func navigate(to url: URL, focus: String? = nil, keepSizes: Bool = false) -> Bool {
         loadGeneration += 1
         isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
-        if url.isRemote {
+        if url.isRemote || url.isArchive { // an archive is read in the background too: a big one takes a while
             loadRemote(url, focus: focus, generation: loadGeneration)
             return true
         }
@@ -214,7 +214,12 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         isLoadingRemote = true
         let (hidden, sort) = (showHidden, sortOrder)
         Task {
-            let result = await Task.detached { Result { try SFTP.list(target, showHidden: hidden, sort: sort) } }.value
+            let result = await Task.detached {
+                Result {
+                    try target.isArchive ? Archive.list(target, showHidden: hidden, sort: sort)
+                                         : SFTP.list(target, showHidden: hidden, sort: sort)
+                }
+            }.value
             guard generation == loadGeneration else { return } // superseded by a newer navigation
             isLoadingRemote = false
             switch result {
@@ -222,6 +227,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
                 apply(list, at: target, focus: focus)
             case .failure(let error):
                 updateStatus()
+                if target == directory, target.isArchive, !FileManager.default.fileExists(atPath: target.archiveFile.path) {
+                    navigate(to: target.diskFolder) // the archive shown here is gone: leave it
+                    return
+                }
                 delegate?.showError("Cannot open \(target.displayPath):\n\(error.localizedDescription)")
             }
         }
@@ -265,7 +274,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         // A navigation still loading would be discarded by this refresh (e.g. the window regaining focus).
         guard !isLoadingRemote else { return }
         let name = focus ?? cursorItem?.name
-        if directory.isRemote {
+        if directory.isRemote || directory.isArchive {
             navigate(to: directory, focus: name)
             return
         }
@@ -389,10 +398,15 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private func open(_ item: FileItem) {
         if item.isParentLink {
             goUp()
+        } else if item.url.isArchive {
+            // Inside an archive: folders open in place, files through a temporary copy like remote ones.
+            if item.isDirectory { navigate(to: item.url) } else { delegate?.panelRequestsOpenRemoteFile(self, item) }
         } else if item.url.isRemote {
             openRemote(item)
         } else if item.isDirectory && !NSWorkspace.shared.isFilePackage(atPath: item.url.path) {
             navigate(to: item.url)
+        } else if !item.isDirectory && Archive.isArchive(item.name) {
+            navigate(to: .archive(item.url.standardizedFileURL))
         } else {
             NSWorkspace.shared.open(item.url)
         }
@@ -607,9 +621,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         return cell
     }
 
-    /// Local files get their real icon; remote ones an icon for their type.
+    /// Local files get their real icon; remote ones and those in an archive an icon for their type.
     private static func icon(for item: FileItem) -> NSImage {
-        guard item.url.isRemote else { return NSWorkspace.shared.icon(forFile: item.url.path) }
+        guard item.url.needsLocalCopy else { return NSWorkspace.shared.icon(forFile: item.url.path) }
         if item.isDirectory { return NSWorkspace.shared.icon(for: .folder) }
         if item.isSymlink { return NSWorkspace.shared.icon(for: .symbolicLink) }
         return NSWorkspace.shared.icon(for: UTType(filenameExtension: item.fileExtension) ?? .data)

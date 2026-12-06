@@ -1,0 +1,517 @@
+import Foundation
+import Testing
+@testable import TotalishCore
+
+// MARK: - Locations inside an archive
+
+@Test func archiveLocationKnowsItsFileAndInnerPath() {
+    let file = URL(fileURLWithPath: "/Users/mira/My Files/büro #1?.zip")
+    let top = URL.archive(file)
+    #expect(top.isArchive && !top.isRemote && top.needsLocalCopy)
+    #expect(top.archiveFile.path == file.path)
+    #expect(top.archivePath == "")
+    #expect(top.lastPathComponent == "büro #1?.zip")
+
+    let inner = top.child("docs").child("a b%20.txt")
+    #expect(inner == .archive(file, path: "docs/a b%20.txt"))
+    #expect(inner.archiveFile.path == file.path)
+    #expect(inner.archivePath == "docs/a b%20.txt")
+    #expect(inner.lastPathComponent == "a b%20.txt")
+    #expect(inner.displayPath == "/Users/mira/My Files/büro #1?.zip/docs/a b%20.txt")
+    #expect(inner.parentDirectory == top.child("docs"))
+    #expect(inner.parentDirectory?.parentDirectory == top)
+}
+
+@Test func archiveTopLevelLeadsBackToItsFolder() {
+    let top = URL.archive(URL(fileURLWithPath: "/tmp/x/a.tar.gz"))
+    #expect(top.parentDirectory?.isFileURL == true)
+    #expect(top.parentDirectory?.path == "/tmp/x")
+    #expect(top.diskFolder.path == "/tmp/x")
+    #expect(top.child("deep").child("er").diskFolder.path == "/tmp/x")
+    // What Backspace puts the cursor on: the archive's own name.
+    #expect(top.lastPathComponent == "a.tar.gz")
+}
+
+@Test func pathsTypedInsideAnArchiveAreRelativeToItsFolder() {
+    let inside = URL.archive(URL(fileURLWithPath: "/tmp/x/a.zip"), path: "docs")
+    #expect(Location.parse("out", relativeTo: inside).path == "/tmp/x/out")
+    #expect(Location.parse("/var/log", relativeTo: inside).path == "/var/log")
+    #expect(Location.parse("workserver:/srv", relativeTo: inside) == .remote(host: "workserver", path: "/srv"))
+}
+
+@Test func recognisesArchivesByName() {
+    for name in ["a.zip", "A.ZIP", "b.tar", "c.tar.gz", "c.tgz", "d.tar.bz2", "d.tbz", "e.tar.xz", "e.txz", "f.7z",
+                 "my archive (2).tar.gz"] {
+        #expect(Archive.isArchive(name), "\(name)")
+    }
+    for name in ["a.txt", "zip", ".zip", "a.zip.txt", "a.gz", "a.docx", "", "tar"] {
+        #expect(!Archive.isArchive(name), "\(name)")
+    }
+}
+
+// MARK: - Parsing tar's listing
+
+private let june2026 = Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12))!
+
+@Test func parsesTarListing() {
+    let entries = ArchiveListing.parse("""
+        drwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./
+        -rw-r--r--  0 mira   staff      12 Jun  1 10:05 ./read me.txt
+        drwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./docs/
+        -rw-r--r--  0 mira   staff 1234567 Jul 22  2024 ./docs/sub/übung 1.pdf
+        lrwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./docs/latest -> sub/übung 1.pdf
+        hrw-r--r--  0 mira   staff       0 Jun  1 10:00 ./docs/twin link to ./read me.txt
+        tar: Removing leading '/' from member names
+        """, now: june2026)
+    #expect(Set(entries.keys) == ["read me.txt", "docs", "docs/sub", "docs/sub/übung 1.pdf", "docs/latest", "docs/twin"])
+
+    let readme = entries["read me.txt"]!
+    #expect(readme.member == "./read me.txt" && !readme.isDirectory && readme.size == 12 && !readme.isDateOnly)
+    #expect(Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: readme.modified!)
+        == DateComponents(year: 2026, month: 6, day: 1, hour: 10, minute: 5))
+
+    let pdf = entries["docs/sub/übung 1.pdf"]!
+    #expect(pdf.size == 1_234_567 && pdf.isDateOnly)
+    #expect(Calendar.current.component(.year, from: pdf.modified!) == 2024)
+
+    #expect(entries["docs"]!.isDirectory && entries["docs"]!.member == "./docs")
+    // A folder the archive doesn't list, only files in it.
+    #expect(entries["docs/sub"]!.isDirectory && entries["docs/sub"]!.modified == nil)
+    #expect(entries["docs/latest"]!.isSymlink && !entries["docs/latest"]!.isDirectory)
+    #expect(entries["docs/twin"]!.member == "./docs/twin")
+}
+
+@Test func parsesZipListingWithNumericOwnersAndGroupsWithSpaces() {
+    let entries = ArchiveListing.parse("""
+        -rw-r--r--  0 501    0           2 Jun  1 10:00 a b.txt
+        -rw-r--r--  0 mira   Domain Users 77 Jun  1 10:00 deep/er/Jun  1 10:00 x
+        drwxr-xr-x  0 501    0           0 Jun  1 10:00 empty/
+        """, now: june2026)
+    #expect(entries["a b.txt"]?.size == 2)
+    #expect(entries["deep/er/Jun  1 10:00 x"]?.size == 77)
+    #expect(entries["deep"]?.isDirectory == true && entries["deep/er"]?.isDirectory == true)
+    #expect(entries["empty"]?.isDirectory == true && entries["empty"]?.member == "empty")
+}
+
+@Test func listingSkipsWhatIsNotAnEntry() {
+    #expect(ArchiveListing.parse("").isEmpty)
+    #expect(ArchiveListing.parse("tar: Error opening archive: Unrecognized archive format\n").isEmpty)
+    // The top level itself, and names that would lead out of the archive.
+    let entries = ArchiveListing.parse("""
+        drwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./
+        -rw-r--r--  0 mira   staff       1 Jun  1 10:00 ../escape.txt
+        -rw-r--r--  0 mira   staff       1 Jun  1 10:00 /abs/olute.txt
+        """, now: june2026)
+    #expect(Set(entries.keys) == ["abs", "abs/olute.txt"])
+    #expect(entries["abs/olute.txt"]?.member == "/abs/olute.txt")
+}
+
+@Test func unescapesWhatTarEscapes() {
+    #expect(ArchiveListing.unescape("plain name.txt") == "plain name.txt")
+    #expect(ArchiveListing.unescape(#"back\\slash"#) == #"back\slash"#)
+    #expect(ArchiveListing.unescape(#"new\nline\ttab"#) == "new\nline\ttab")
+    #expect(ArchiveListing.unescape(#"a\314\210"#) == "a\u{308}") // bytes that weren't text in tar's locale
+    #expect(ArchiveListing.unescape(#"trailing\"#) == #"trailing\"#)
+}
+
+// MARK: - Real archives
+
+/// Folders packed with the system tools, the way archives arrive from elsewhere.
+private struct Fixture {
+    let s = try! Sandbox()
+    let source: URL
+
+    static let names = ["read me.txt", "docs/sub/übung 1.pdf", "docs/st*r[1]?.txt", "docs/^caret", "docs/-dash",
+                        "docs/@at", #"docs/back\slash"#, ".hidden", "it's \"quoted\" & $HOME.txt"]
+
+    init() throws {
+        source = try s.dir("source")
+        for name in Self.names { try s.file("source/" + name, "content of " + name) }
+        _ = try s.dir("source/empty")
+    }
+
+    /// `zip -r` stores names relative to the folder; `tar` is given "." and stores "./name".
+    func archive(_ name: String) throws -> URL {
+        let url = s.root.appendingPathComponent(name)
+        let process = Process()
+        process.currentDirectoryURL = source
+        if name.hasSuffix(".zip") {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            process.arguments = ["-q", "-r", url.path, "."]
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            process.arguments = ["-a", "-cf", url.path, "."]
+        }
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        return url
+    }
+}
+
+@Test(arguments: ["a.zip", "a.tar", "a.tar.gz", "a.tgz", "a.tar.bz2", "a.tar.xz", "a.7z"])
+func browsesArchivesIncludingNestedFolders(name: String) throws {
+    let f = try Fixture()
+    let top = URL.archive(try f.archive(name))
+
+    let listed = try Archive.list(top, showHidden: false)
+    #expect(listed.map(\.name) == ["..", "docs", "empty", "it's \"quoted\" & $HOME.txt", "read me.txt"])
+    #expect(listed[0].isParentLink && listed[0].url.path == f.s.root.path)
+    #expect(listed[1].isDirectory && listed[1].url == top.child("docs"))
+    #expect(listed[4].size == Int64("content of read me.txt".utf8.count))
+    #expect(abs(listed[4].modified!.timeIntervalSinceNow) < 120)
+    #expect(try Archive.list(top, showHidden: true).map(\.name).contains(".hidden"))
+
+    let docs = try Archive.list(top.child("docs"), showHidden: false)
+    #expect(docs.map(\.name) == ["..", "sub", "-dash", "@at", "^caret", #"back\slash"#, "st*r[1]?.txt"])
+    #expect(docs[0].url == top)
+
+    let sub = try Archive.list(top.child("docs").child("sub"), showHidden: false)
+    #expect(sub.map(\.name) == ["..", "übung 1.pdf"])
+    #expect(sub[0].url == top.child("docs"))
+    #expect(try Archive.list(top.child("empty"), showHidden: false).map(\.name) == [".."])
+
+    #expect(throws: (any Error).self) { try Archive.list(top.child("nope"), showHidden: false) }
+    #expect(throws: (any Error).self) { try Archive.list(top.child("read me.txt"), showHidden: false) }
+}
+
+@Test func sortsAnArchiveListingLikeAFolder() throws {
+    let f = try Fixture()
+    let top = URL.archive(try f.archive("a.zip"))
+    let bySize = try Archive.list(top, showHidden: false, sort: FileSortOrder(key: .size, ascending: false))
+    #expect(bySize.map(\.name) == ["..", "empty", "docs", "it's \"quoted\" & $HOME.txt", "read me.txt"])
+    let byName = try Archive.list(top, showHidden: false, sort: FileSortOrder(key: .name, ascending: false))
+    #expect(byName.map(\.name) == ["..", "empty", "docs", "read me.txt", "it's \"quoted\" & $HOME.txt"])
+}
+
+@Test func whatIsNotAnArchiveCannotBeOpened() throws {
+    let s = try Sandbox()
+    let junk = try s.file("junk.zip", "this is no archive")
+    #expect(throws: (any Error).self) { try Archive.list(.archive(junk), showHidden: false) }
+    #expect(throws: (any Error).self) {
+        try Archive.list(.archive(s.root.appendingPathComponent("missing.zip")), showHidden: false)
+    }
+}
+
+@Test func aChangedArchiveIsReadAgain() throws {
+    let f = try Fixture()
+    let file = try f.archive("a.zip")
+    #expect(try Archive.list(.archive(file), showHidden: false).count == 5)
+    try FileManager.default.removeItem(at: file)
+    try f.s.file("source/new and big.txt", String(repeating: "more ", count: 1000))
+    _ = try f.archive("a.zip")
+    #expect(try Archive.list(.archive(file), showHidden: false).map(\.name).contains("new and big.txt"))
+}
+
+// MARK: - Copying out of an archive
+
+@Test(arguments: ["a.zip", "a.tar.gz"])
+func copiesFilesAndFoldersOutOfAnArchive(name: String) throws {
+    let f = try Fixture()
+    let top = URL.archive(try f.archive(name))
+    let target = try f.s.dir("out")
+    let progress = TransferProgress()
+    let plan = try Transfers.plan(sources: [top.child("docs"), top.child("read me.txt"), top.child("empty")],
+                                  destination: target)
+    let errors = Transfers.transfer(.copy, plan: plan, policy: .skip, progress: progress)
+    #expect(errors.isEmpty, "\(errors)")
+
+    for name in Fixture.names where name != ".hidden" && !name.hasPrefix("it's") {
+        #expect(f.s.read("out/" + name) == "content of " + name, "\(name)")
+    }
+    #expect(f.s.exists("out/empty"))
+    #expect(!f.s.exists("out/.hidden"))
+    // Nothing of the unpacking is left next to the files.
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).sorted() == ["docs", "empty", "read me.txt"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.appendingPathComponent("docs").path).count == 6)
+    let total = Int64(Fixture.names.filter { $0.hasPrefix("docs/") || $0 == "read me.txt" }
+        .reduce(0) { $0 + "content of \($1)".utf8.count })
+    #expect(progress.snapshot.totalBytes == total && progress.snapshot.doneBytes == total)
+    // The file keeps the date it has in the archive.
+    let date = try FileManager.default.attributesOfItem(atPath: target.appendingPathComponent("read me.txt").path)[.modificationDate] as! Date
+    #expect(abs(date.timeIntervalSinceNow) < 120)
+}
+
+@Test func copiesOneFileOutUnderAnotherName() throws {
+    let f = try Fixture()
+    let top = URL.archive(try f.archive("a.tgz"))
+    let target = f.s.root.appendingPathComponent("renamed copy.txt")
+    let plan = try Transfers.plan(sources: [top.child("docs").child("sub").child("übung 1.pdf")], destination: target)
+    #expect(Transfers.transfer(.copy, plan: plan, policy: .skip).isEmpty)
+    #expect(f.s.read("renamed copy.txt") == "content of docs/sub/übung 1.pdf")
+}
+
+@Test func copyOutOfAnArchiveRespectsExistingFiles() throws {
+    let f = try Fixture()
+    let top = URL.archive(try f.archive("a.zip"))
+    try f.s.file("out/read me.txt", "mine")
+    try f.s.file("out/docs/-dash", "mine too")
+    let plan = try Transfers.plan(sources: [top.child("read me.txt"), top.child("docs")], destination: try f.s.dir("out"))
+
+    let conflicts = try Transfers.conflicts(in: plan)
+    #expect(Set(conflicts.map(\.target.lastPathComponent)) == ["read me.txt", "-dash"])
+    #expect(conflicts.allSatisfy { $0.source.url.isArchive })
+
+    let choices = Transfers.resolve(conflicts) { conflict, _ in
+        (conflict.target.lastPathComponent == "-dash" ? .overwrite : .rename, false)
+    }
+    #expect(Transfers.transfer(.copy, plan: plan, policy: .skip, choices: choices).isEmpty)
+    #expect(f.s.read("out/read me.txt") == "mine")
+    #expect(f.s.read("out/read me (2).txt") == "content of read me.txt")
+    #expect(f.s.read("out/docs/-dash") == "content of docs/-dash")
+    #expect(f.s.read("out/docs/sub/übung 1.pdf") == "content of docs/sub/übung 1.pdf")
+}
+
+@Test func archivesAreReadOnly() throws {
+    let f = try Fixture()
+    let file = try f.archive("a.zip")
+    let top = URL.archive(file)
+    let before = try Data(contentsOf: file)
+    let local = try f.s.file("new.txt", "new")
+
+    let into = Transfers.transfer(.copy, plan: [(local, top.child("new.txt"))], policy: .overwrite)
+    #expect(into.count == 1 && into[0].message.contains("read-only"))
+    let out = Transfers.transfer(.move, plan: [(top.child("read me.txt"), f.s.root.appendingPathComponent("moved.txt"))],
+                                 policy: .overwrite)
+    #expect(out.count == 1 && out[0].message.contains("read-only"))
+
+    #expect(!f.s.exists("moved.txt") && f.s.exists("new.txt"))
+    #expect(try Data(contentsOf: file) == before)
+}
+
+@Test func unpacksASingleFileForViewing() throws {
+    let f = try Fixture()
+    let top = URL.archive(try f.archive("a.tar.gz"))
+    let folder = try f.s.dir("view")
+    try Archive.extract(top.child("it's \"quoted\" & $HOME.txt"), to: folder.appendingPathComponent("it's \"quoted\" & $HOME.txt"))
+    #expect(f.s.read("view/it's \"quoted\" & $HOME.txt") == "content of it's \"quoted\" & $HOME.txt")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+    #expect(throws: (any Error).self) {
+        try Archive.extract(top.child("gone.txt"), to: folder.appendingPathComponent("gone.txt"))
+    }
+}
+
+// MARK: - Packing
+
+@Test(arguments: ["packed.zip", "packed.tar.gz"])
+func packsMarkedEntriesIntoANewArchive(name: String) throws {
+    let f = try Fixture()
+    try f.s.file("source/-Coption", "dash c")
+    try f.s.file("source/@include", "at")
+    let target = try f.s.dir("other panel").appendingPathComponent(name)
+    let sources = ["docs", "read me.txt", "-Coption", "@include", "empty"].map { f.source.appendingPathComponent($0) }
+    let progress = TransferProgress()
+    let errors = Archive.pack(sources, to: target, progress: progress)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path) == [name])
+
+    // The right format, whatever tar reads back.
+    let magic = try FileHandle(forReadingFrom: target).read(upToCount: 2)
+    #expect(magic == (name.hasSuffix(".zip") ? Data("PK".utf8) : Data([0x1F, 0x8B])))
+
+    let top = URL.archive(target)
+    #expect(try Archive.list(top, showHidden: true).map(\.name) == ["..", "docs", "empty", "-Coption", "@include", "read me.txt"])
+    #expect(try Archive.list(top.child("docs").child("sub"), showHidden: true).map(\.name) == ["..", "übung 1.pdf"])
+    let packed = Fixture.names.filter { $0.hasPrefix("docs/") || $0 == "read me.txt" }.map { "content of " + $0 } + ["dash c", "at"]
+    let total = Int64(packed.reduce(0) { $0 + $1.utf8.count })
+    #expect(progress.snapshot.totalBytes == total && progress.snapshot.doneBytes == total)
+
+    // And back out again.
+    let out = try f.s.dir("out")
+    let plan = try Transfers.plan(sources: try Archive.list(top, showHidden: true).dropFirst().map(\.url), destination: out)
+    #expect(Transfers.transfer(.copy, plan: plan, policy: .skip).isEmpty)
+    #expect(f.s.read("out/docs/sub/übung 1.pdf") == "content of docs/sub/übung 1.pdf")
+    #expect(f.s.read("out/docs/st*r[1]?.txt") == "content of docs/st*r[1]?.txt")
+    #expect(f.s.read("out/-Coption") == "dash c" && f.s.read("out/@include") == "at")
+    #expect(f.s.exists("out/empty"))
+}
+
+@Test func packNeverDamagesAnExistingArchive() throws {
+    let f = try Fixture()
+    let target = try f.s.file("other/there.zip", "precious")
+    let source = f.source.appendingPathComponent("read me.txt")
+
+    let refused = Archive.pack([source], to: target)
+    #expect(refused.count == 1 && refused[0].message.contains("exists"))
+    #expect(f.s.read("other/there.zip") == "precious")
+
+    // A pack that fails half-way leaves the old file and no partial one.
+    let failed = Archive.pack([source, f.source.appendingPathComponent("vanished.txt")], to: target, replacing: true)
+    #expect(failed.count == 1)
+    #expect(f.s.read("other/there.zip") == "precious")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path) == ["there.zip"])
+
+    #expect(Archive.pack([source], to: target, replacing: true).isEmpty)
+    #expect(try Archive.list(.archive(target), showHidden: true).map(\.name) == ["..", "read me.txt"])
+}
+
+@Test func packRefusesAnArchiveInsideWhatItPacks() throws {
+    let f = try Fixture()
+    let errors = Archive.pack([f.source.appendingPathComponent("docs")],
+                              to: f.source.appendingPathComponent("docs/sub/self.zip"))
+    #expect(errors.count == 1 && errors[0].message.contains("into itself"))
+    #expect(!f.s.exists("source/docs/sub/self.zip"))
+    #expect(Archive.pack([], to: f.s.root.appendingPathComponent("nothing.zip")).isEmpty)
+    #expect(!f.s.exists("nothing.zip"))
+}
+
+// MARK: - Pause, cancel and remote targets
+
+/// One at a time: these catch tar in the middle of a big file, or use the sftp loopback
+/// (`SFTP.loopbackEnabled`, a local sftp-server process instead of ssh).
+@Suite(.serialized) struct ArchiveTransferTests {
+    private static let size = 192 * 1_048_576
+
+    init() {
+        SFTP.loopbackEnabled.withLock { $0 = true }
+    }
+
+    /// A gzipped tar of a small file followed by a big one of random bytes, which takes tar a moment to unpack.
+    private func bigArchive(in s: Sandbox) throws -> (archive: URL, big: URL) {
+        let source = try s.dir("src")
+        try s.file("src/a small one.txt", "small")
+        let big = source.appendingPathComponent("big ünïcode.bin")
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        let out = try FileHandle(forWritingTo: big)
+        var block = Data((0..<1_048_576).map { _ in UInt8.random(in: 0...255) })
+        for index in 0..<Self.size / 1_048_576 {
+            block[0] = UInt8(index)
+            try out.write(contentsOf: block)
+        }
+        try out.close()
+        let archive = s.root.appendingPathComponent("big.tar.gz")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["--options", "gzip:compression-level=1", "-czf", archive.path, "-C", source.path,
+                             "a small one.txt", big.lastPathComponent]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        return (archive, big)
+    }
+
+    /// Bytes unpacked so far: what tar has written into its hidden folder in `folder`.
+    private func unpacked(in folder: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let staging = (try? fm.contentsOfDirectory(atPath: folder.path))?.first(where: { $0.hasPrefix(".tc-extract-") }),
+              let files = fm.enumerator(at: folder.appendingPathComponent(staging), includingPropertiesForKeys: [.fileSizeKey])
+        else { return 0 }
+        return files.reduce(0) { $0 + Int64((try? ($1 as? URL)?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+
+    private func start(_ plan: Transfers.Plan, _ progress: TransferProgress) -> DispatchSemaphore {
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            #expect(Transfers.transfer(.copy, plan: plan, policy: .skip, progress: progress).isEmpty)
+            finished.signal()
+        }
+        return finished
+    }
+
+    private func waitForMidFile(in folder: URL) {
+        let deadline = Date().addingTimeInterval(30)
+        while unpacked(in: folder) < 4_000_000, Date() < deadline { usleep(500) }
+    }
+
+    @Test func copyOutOfAnArchivePausesAndCancelsMidFile() throws {
+        let s = try Sandbox()
+        let (archive, big) = try bigArchive(in: s)
+        let top = URL.archive(archive)
+        let sources = [top.child("a small one.txt"), top.child(big.lastPathComponent)]
+
+        // Paused in the big file: tar stands still, and carries on when resumed.
+        let paused = try s.dir("paused")
+        var progress = TransferProgress()
+        var finished = start(try Transfers.plan(sources: sources, destination: paused), progress)
+        waitForMidFile(in: paused)
+        progress.pause()
+        Thread.sleep(forTimeInterval: 0.3)
+        let arrived = unpacked(in: paused)
+        #expect(arrived >= 4_000_000 && arrived < Int64(Self.size), "paused at \(arrived) bytes")
+        Thread.sleep(forTimeInterval: 0.5)
+        #expect(unpacked(in: paused) == arrived)
+        #expect(finished.wait(timeout: .now()) == .timedOut)
+        #expect(s.read("paused/a small one.txt") == "small") // complete files are in place already
+        #expect(!s.exists("paused/" + big.lastPathComponent))
+        progress.resume()
+        #expect(finished.wait(timeout: .now() + 60) == .success)
+        #expect(try Data(contentsOf: paused.appendingPathComponent(big.lastPathComponent), options: .alwaysMapped)
+            == Data(contentsOf: big, options: .alwaysMapped))
+        #expect(progress.snapshot.doneBytes == Int64(Self.size + 5) && progress.snapshot.totalBytes == Int64(Self.size + 5))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: paused.path).count == 2)
+
+        // Cancelled in the big file: the finished file stays, nothing of the big one or of the unpacking does.
+        let cancelled = try s.dir("cancelled")
+        progress = TransferProgress()
+        finished = start(try Transfers.plan(sources: sources, destination: cancelled), progress)
+        waitForMidFile(in: cancelled)
+        progress.cancel()
+        #expect(finished.wait(timeout: .now() + 60) == .success)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cancelled.path) == ["a small one.txt"])
+        #expect(progress.snapshot.doneBytes < progress.snapshot.totalBytes)
+
+        // Cancelled while paused.
+        let both = try s.dir("both")
+        progress = TransferProgress()
+        finished = start(try Transfers.plan(sources: sources, destination: both), progress)
+        waitForMidFile(in: both)
+        progress.pause()
+        Thread.sleep(forTimeInterval: 0.3)
+        progress.cancel()
+        #expect(finished.wait(timeout: .now() + 60) == .success)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: both.path) == ["a small one.txt"])
+    }
+
+    @Test func packCancelledMidFileLeavesNothing() throws {
+        let s = try Sandbox()
+        let (_, big) = try bigArchive(in: s)
+        let target = try s.dir("other").appendingPathComponent("packed.zip")
+        let progress = TransferProgress()
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            #expect(Archive.pack([big], to: target, progress: progress).isEmpty)
+            finished.signal()
+        }
+        let folder = target.deletingLastPathComponent()
+        let deadline = Date().addingTimeInterval(30)
+        func written() -> Int {
+            let partial = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.first ?? ""
+            return ((try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(partial).path))?[.size] as? Int) ?? 0
+        }
+        while written() < 4_000_000, Date() < deadline { usleep(500) }
+        #expect(written() < Self.size)
+        progress.cancel()
+        #expect(finished.wait(timeout: .now() + 60) == .success)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
+    /// Out of an archive to another machine: unpacked on this Mac, then uploaded.
+    @Test func copiesOutOfAnArchiveToARemoteFolder() throws {
+        let s = try Sandbox()
+        for name in ["docs/sub/übung 1.pdf", "docs/it's a 'quoted' name.txt", "read me.txt"] {
+            try s.file("src/" + name, "content of " + name)
+        }
+        _ = try s.dir("src/docs/empty")
+        let archive = s.root.appendingPathComponent("a.zip")
+        #expect(Archive.pack([s.root.appendingPathComponent("src/docs"), s.root.appendingPathComponent("src/read me.txt")],
+                             to: archive).isEmpty)
+        let top = URL.archive(archive)
+        let target = URL.remote(host: SFTP.loopbackHost, path: try s.dir("remote").path)
+        let progress = TransferProgress()
+        let plan = try Transfers.plan(sources: [top.child("docs"), top.child("read me.txt")], destination: target)
+        let errors = Transfers.transfer(.copy, plan: plan, policy: .skip, progress: progress)
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(s.read("remote/docs/sub/übung 1.pdf") == "content of docs/sub/übung 1.pdf")
+        #expect(s.read("remote/docs/it's a 'quoted' name.txt") == "content of docs/it's a 'quoted' name.txt")
+        #expect(s.read("remote/read me.txt") == "content of read me.txt")
+        #expect(s.exists("remote/docs/empty"))
+        // Every byte is unpacked and then sent.
+        let bytes = Int64(["docs/sub/übung 1.pdf", "docs/it's a 'quoted' name.txt", "read me.txt"]
+            .reduce(0) { $0 + "content of \($1)".utf8.count })
+        #expect(progress.snapshot.totalBytes == 2 * bytes && progress.snapshot.doneBytes == 2 * bytes)
+
+        // An existing remote file is a conflict like any other.
+        let conflicts = try Transfers.conflicts(in: plan)
+        #expect(conflicts.count == 3)
+    }
+}

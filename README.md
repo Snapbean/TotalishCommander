@@ -20,8 +20,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | --- | --- |
 | Tab | Switch panel |
 | ↑ ↓ / Home End / PgUp PgDn | Move cursor |
-| Return, ⌘↓ | Open folder / open file in default app |
-| Backspace, ⌘↑ | Parent folder (cursor lands on the folder you left) |
+| Return, ⌘↓ | Open folder / open archive as a folder / open file in default app |
+| Backspace, ⌘↑ | Parent folder (cursor lands on the folder, or archive, you left) |
 | Space | Mark / unmark file, move down; marking a folder also calculates its size |
 | ⌥⇧Return | Calculate the size of every folder shown in the active panel |
 | ⌘A / ⌘⇧A | Mark all / unmark all |
@@ -33,6 +33,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per panel |
 | F5 | Copy marked files (or file under cursor) to the other panel |
+| ⌥F5 | Pack marked files (or file under cursor) into a new archive in the other panel |
 | F6 | Move to the other panel |
 | ⇧F6 | Rename |
 | ⌃M | Multi-rename the marked files (or the file under the cursor) by a rule, with a preview |
@@ -68,6 +69,27 @@ writing is removed, finished files stay.
 Files you change while a transfer is paused or queued are not lost: a local file that changed while it
 was being copied is not kept at the target but reported, and a move deletes only the files that are still
 as they were copied; the others stay in the source and are listed when the transfer ends.
+
+Return on an archive (`.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz`, `.tar.xz` / `.txz`, `.7z`)
+opens it like a folder, nested folders included; the path line shows where you are inside it, and
+Backspace at its top level returns to the folder it is in, with the cursor on the archive. The archive is
+listed from its index and not unpacked (a compressed tar has to be read through once, so a large one
+takes a moment). Sorting, marking, the quick filter, F3 and Return on a file work as usual: the file is
+unpacked to a temporary copy first. F5 copies files and folders out, to a local or a remote panel, as a
+normal transfer in the queue with progress, Pause and Cancel and the usual questions about existing files.
+Dates inside an archive are known to the minute, or to the day for files older than half a year.
+
+Archives are read-only: nothing is added to, changed in or deleted from an existing archive. Inside one,
+F4, F6, ⇧F6, ⌃M, F7 and F8 say so instead of acting, and so do F5 / F6 when the other panel shows the
+inside of an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
+this Mac only: Return on an archive on a remote machine asks you to copy it here first.
+
+⌥F5 (Files → Pack…) packs the marked files and folders into a new archive. The dialog proposes a `.zip`
+in the other panel, named after the single file or after the folder the marked files are in; change the
+path or name as you like. The ending decides the format (those listed above); a name without one of them
+gets `.zip`. Packing runs in the transfer queue like a copy. The archive appears only when it is complete,
+so a cancelled or failed pack leaves nothing behind; if the name is taken you are asked whether to replace
+the existing file. Both panels must show folders on this Mac.
 
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
 several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces

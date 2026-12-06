@@ -67,8 +67,8 @@ public enum Transfers {
         let unit: Calendar.Component
         if source.isDateOnly || existing.isDateOnly {
             unit = .day
-        } else if source.url.isRemote || existing.url.isRemote {
-            unit = .minute
+        } else if source.url.needsLocalCopy || existing.url.isRemote {
+            unit = .minute // an archive's listing is no more precise than a remote one
         } else {
             return a > b
         }
@@ -98,6 +98,9 @@ public enum Transfers {
                                 choices: [URL: ConflictChoice]? = nil,
                                 progress: TransferProgress = TransferProgress()) -> [TransferError] {
         var errors: [TransferError] = []
+        if let (source, _) = plan.first(where: { $0.target.isArchive || (kind == .move && $0.source.isArchive) }) {
+            return [TransferError(source: source, message: "Archives are read-only: files can only be copied out of them.")]
+        }
         if plan.count > 1, let dir = plan.first?.target.parentDirectory {
             do {
                 if try item(at: dir) == nil { try makeDirectory(dir) }
@@ -115,8 +118,9 @@ public enum Transfers {
                     continue
                 }
                 let tree = try Tree(root: root)
-                // Remote → remote copies pass through this Mac: every byte travels twice.
-                let weight: Int64 = source.isRemote && target.isRemote && !canRename(source, to: target, kind) ? 2 : 1
+                // Remote → remote copies pass through this Mac, and so do files from an archive on their
+                // way to a remote machine: every byte travels twice.
+                let weight: Int64 = source.needsLocalCopy && target.isRemote && !canRename(source, to: target, kind) ? 2 : 1
                 progress.addTotal(tree.size(of: root) * weight)
                 jobs.append((tree, target, weight))
             } catch {
@@ -268,7 +272,12 @@ public enum Transfers {
     private static func copyFresh(_ source: FileItem, in tree: Tree, to target: URL, progress: TransferProgress) throws {
         let fm = FileManager.default
         let (dirs, files) = tree.layout(source, at: target)
-        switch (source.url.isRemote, target.isRemote) {
+        /// Brings files from a remote machine, or out of an archive, to this Mac.
+        func fetch(_ files: [FileCopy]) throws {
+            if source.url.isArchive { try Archive.extract(files, progress: progress) }
+            else { try SFTP.download(files, host: source.url.host!, progress: progress) }
+        }
+        switch (source.url.needsLocalCopy, target.isRemote) {
         case (false, false):
             for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
             for file in files {
@@ -287,14 +296,15 @@ public enum Transfers {
             try SFTP.upload(files, creating: dirs, host: target.host!, progress: progress)
         case (true, false):
             for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
-            try SFTP.download(files, host: source.url.host!, progress: progress)
+            try fetch(files)
         case (true, true):
-            // Relay through this Mac: the two machines may not be able to reach each other directly.
+            // Relay through this Mac: the two machines may not be able to reach each other directly,
+            // and an archive is unpacked here before its files can be sent.
             let staging = fm.temporaryDirectory.appendingPathComponent("tc-relay-\(UUID().uuidString)")
             defer { try? fm.removeItem(at: staging) }
             let (stagedDirs, staged) = tree.layout(source, at: staging.appendingPathComponent(source.name))
             for dir in [staging] + stagedDirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
-            try SFTP.download(staged, host: source.url.host!, progress: progress)
+            try fetch(staged)
             let uploads = try zip(staged, files).map {
                 FileCopy(from: $0.to, to: $1.to, size: $0.size, modified: try item(at: $0.to)?.modified)
             }
@@ -354,7 +364,8 @@ public enum Transfers {
                 byParent = [:]
                 return
             }
-            let entries = root.url.isRemote ? try SFTP.listTree(root.url) : try Transfers.localTree(root.url)
+            let entries = root.url.isArchive ? try Archive.listTree(root.url)
+                : root.url.isRemote ? try SFTP.listTree(root.url) : try Transfers.localTree(root.url)
             byParent = Dictionary(grouping: entries) { path($0.url.parentDirectory ?? $0.url) }
         }
 
@@ -436,6 +447,7 @@ public enum Transfers {
     }
 
     static func item(at url: URL) throws -> FileItem? {
+        if url.isArchive { return try Archive.item(at: url) }
         if url.isRemote { return try SFTP.item(at: url) }
         var url = url
         url.removeAllCachedResourceValues() // a URL remembers size and date; the file may have changed since
@@ -454,7 +466,8 @@ public enum Transfers {
     }
 
     private static func liveChildren(of url: URL) throws -> [FileItem] {
-        let items = url.isRemote ? try SFTP.list(url, showHidden: true) : try DirectoryLister.list(url, showHidden: true)
+        let items = url.isArchive ? try Archive.list(url, showHidden: true)
+            : url.isRemote ? try SFTP.list(url, showHidden: true) : try DirectoryLister.list(url, showHidden: true)
         return items.filter { !$0.isParentLink }
     }
 

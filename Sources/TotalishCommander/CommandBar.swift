@@ -69,7 +69,7 @@ extension MainWindowController {
     /// F9: a terminal window in the active panel's folder. A local folder is opened with the terminal app;
     /// for a remote one the app runs a script that logs in over ssh and changes to the folder.
     @objc func openTerminal(_ sender: Any?) {
-        let directory = active.directory, terminal = terminalApp
+        let directory = active.directory.diskFolder, terminal = terminalApp
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: terminal.bundleIdentifier) else {
             return showError("\(terminal.name) is not installed.")
         }
@@ -96,7 +96,7 @@ extension MainWindowController {
     func runCommand(_ command: String?) {
         window?.makeFirstResponder(active.table)
         guard let command, !command.isEmpty else { return }
-        let directory = active.directory
+        let directory = active.directory.diskFolder // inside an archive: the folder the archive is in
         let activity = beginActivity("Running \(command) in \(directory.displayPath) … (⌘. cancels)")
         let progress = TransferProgress()
         commandBar.running.append(progress)

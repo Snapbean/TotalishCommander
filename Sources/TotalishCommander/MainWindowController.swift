@@ -150,6 +150,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     func panelDidChangeDirectory(_ panel: PanelController) {
         let dir = panel.directory
+        guard !dir.isArchive else { return } // the inside of an archive is neither a visited folder nor restored
         loadHistory()
         history.add(dir.displayPath)
         saveHistory()
@@ -163,11 +164,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// Enter on a remote file: download a copy and open it with its default app.
     func panelRequestsOpenRemoteFile(_ panel: PanelController, _ item: FileItem) {
+        if item.url.isRemote, Archive.isArchive(item.name) {
+            return showError("Archives are browsed on this Mac only.\nCopy \(item.name) here (F5) and open it there.")
+        }
         Task {
             do {
                 NSWorkspace.shared.open(try await localCopy(of: item))
             } catch {
-                showError("Cannot download \(item.url.displayPath):\n\(error.localizedDescription)")
+                showError("Cannot open \(item.url.displayPath):\n\(error.localizedDescription)")
             }
         }
     }
@@ -263,6 +267,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private func transfer(_ kind: TransferKind) {
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
+        if refusesChange(in: inactive) || (kind == .move && refusesChange(in: active)) { return }
         let verb = kind == .copy ? "Copy" : "Move"
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
         guard let input = Dialogs.prompt(title: "\(verb) \(what) to:", value: inactive.directory.displayPath + "/",
@@ -319,6 +324,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// Remote files are edited through a local copy whose saves are uploaded back.
     @objc func editFile(_ sender: Any?) {
         guard let item = active.cursorItem, !item.isDirectory else { return NSSound.beep() }
+        if refusesChange(in: active) { return }
         if item.url.isRemote {
             editRemote(item)
         } else {
@@ -338,6 +344,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     @objc func renameFile(_ sender: Any?) {
         guard let item = active.cursorItem, !item.isParentLink else { return NSSound.beep() }
+        if refusesChange(in: active) { return }
         let baseLength = (item.isDirectory ? item.name : item.baseName).utf16.count
         guard let newName = Dialogs.prompt(title: "Rename \"\(item.name)\" to:", value: item.name,
                                            selection: NSRange(location: 0, length: baseLength), confirm: "Rename"),
@@ -355,6 +362,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     @objc func makeDirectory(_ sender: Any?) {
+        if refusesChange(in: active) { return }
         guard let name = Dialogs.prompt(title: "New folder:", value: "", confirm: "Create"), !name.isEmpty else { return }
         let url = Location.parse(name, relativeTo: active.directory)
         // For nested paths like "a/b", focus the first component.
@@ -372,6 +380,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     @objc func deleteFiles(_ sender: Any?) {
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
+        if refusesChange(in: active) { return }
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
         if let host = sources.first(where: \.isRemote)?.host {
             guard Dialogs.confirm(title: "Permanently delete \(what) on \(host)?",
@@ -513,17 +522,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         report(errors)
     }
 
-    /// Downloads a remote file for viewing (cached while it hasn't changed).
+    /// Downloads a remote file, or unpacks one from an archive, for viewing (cached while it hasn't changed).
     func localCopy(of item: FileItem) async throws -> URL {
         if let cached = cachedLocalCopy(of: item) { return cached }
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("TotalishCommander-view/\(UUID().uuidString)")
         let local = folder.appendingPathComponent(item.name)
-        let activity = beginActivity("Downloading \(item.name) …")
+        let activity = beginActivity("\(item.url.isArchive ? "Unpacking" : "Downloading") \(item.name) …")
         defer { endActivity(activity) }
         try await Task.detached {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try SFTP.download(item.url, to: local)
+            if item.url.isArchive { try Archive.extract(item.url, to: local) } else { try SFTP.download(item.url, to: local) }
         }.value
         remoteCopies[Self.copyKey(item)] = local
         return local
@@ -629,6 +638,7 @@ extension MainWindowController {
         let sources = Set(active.selectedSources)
         let items = active.items.filter { sources.contains($0.url) }
         guard !isMultiRenaming, !items.isEmpty else { return NSSound.beep() }
+        if refusesChange(in: active) { return }
         isMultiRenaming = true
         let activity = beginActivity("Listing \(directory.displayPath) …")
         Task {
@@ -706,6 +716,8 @@ extension MainWindowController: NSMenuItemValidation {
             return !visibleFolders.isEmpty
         case #selector(compareFolders(_:)), #selector(synchronizeFolders(_:)):
             return canCompareFolders
+        case #selector(packFiles(_:)):
+            return !active.selectedSources.isEmpty
         default:
             return true
         }

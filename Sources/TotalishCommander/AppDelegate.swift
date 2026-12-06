@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         files.addItem(item("Quick Look", #selector(MainWindowController.toggleQuickLook(_:)), fkey: NSF3FunctionKey))
         files.addItem(item("Edit", #selector(MainWindowController.editFile(_:)), fkey: NSF4FunctionKey))
         files.addItem(item("Copy…", #selector(MainWindowController.copyFiles(_:)), fkey: NSF5FunctionKey))
+        files.addItem(item("Pack…", #selector(MainWindowController.packFiles(_:)), fkey: NSF5FunctionKey, modifiers: .option))
         files.addItem(item("Move…", #selector(MainWindowController.moveFiles(_:)), fkey: NSF6FunctionKey))
         files.addItem(item("Rename…", #selector(MainWindowController.renameFile(_:)), fkey: NSF6FunctionKey, modifiers: .shift))
         files.addItem(withTitle: "Multi-Rename…", action: #selector(MainWindowController.multiRename(_:)), keyEquivalent: "m")
