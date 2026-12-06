@@ -48,12 +48,14 @@ Copy/move dialogs accept a target folder or a new name. Existing folders are mer
 files you choose Overwrite, Skip Existing or Cancel.
 
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
-several patterns (`*.jpg;*.png`). Spaces belong to the pattern, so `my file*` needs no quotes. Marking
+several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces
+at its start and end are ignored. Marking
 by pattern takes the whole name (files and folders, never `..`). The quick filter also accepts plain
 text, which matches anywhere in the name (`rep` finds `Annual Report.pdf`). While a filter is active its
 field stays at the bottom of the panel and the status line says how many entries it hides; marking,
 the status line, type-to-jump and F5 / F6 / F8 then work on the visible entries only. Marks on hidden
-entries are kept and count again once the filter is cleared. Changing the folder clears the filter.
+entries are kept, also across a copy, move or delete, and count again once the filter is cleared; only
+⌘⇧A removes them too. Esc, or Edit → Clear Filter, removes the filter, and so does changing the folder.
 
 The go-to list ranks the folders you visited by how often and how recently you opened them, like
 [zoxide](https://github.com/ajeetdsouza/zoxide): the words you type must occur in the path in that order,

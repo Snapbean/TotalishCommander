@@ -269,6 +269,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         updateStatus()
     }
 
+    /// After a file operation: its sources were the visible marks, so only those go.
+    /// Marks on entries the quick filter hides stay.
+    func clearVisibleMarks() {
+        marked.subtract(items.map(\.url))
+        table.reloadData()
+        updateStatus()
+    }
+
     func markAll() {
         marked.formUnion(items.filter { !$0.isParentLink }.map(\.url))
         table.reloadData()
@@ -300,10 +308,15 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         items = visible(allItems)
         table.reloadData()
         // Stay on the same file; from ".." or a file the filter hid, go to the first match.
-        let firstMatch = !filter.isEmpty && items.count > 1 && items[0].isParentLink ? 1 : 0
+        let firstMatch = isFiltering && items.count > 1 && items[0].isParentLink ? 1 : 0
         table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? firstMatch)
         updateStatus()
+        // The same row may now hold another file, which the table doesn't report as a cursor move.
+        delegate?.panelCursorDidMove(self)
     }
+
+    /// Whether the filter text holds a pattern at all, not just spaces or ";".
+    var isFiltering: Bool { !NamePattern(filter, containing: true).isEmpty }
 
     private func visible(_ list: [FileItem]) -> [FileItem] {
         let pattern = NamePattern(filter, containing: true)
@@ -369,7 +382,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let markedDirs = dirs.filter { marked.contains($0.url) }
         let fmt = Self.sizeFormatter
         let hidden = allItems.count - items.count
-        status.stringValue = (filter.isEmpty ? "" : "Filter \"\(filter)\" hides \(hidden): ") + String(
+        status.stringValue = (!isFiltering ? "" :"Filter \"\(filter)\" hides \(hidden): ") + String(
             format: "%@ / %@ in %d / %d file(s), %d / %d dir(s)",
             fmt.string(fromByteCount: markedFiles.reduce(0) { $0 + $1.size }),
             fmt.string(fromByteCount: files.reduce(0) { $0 + $1.size }),

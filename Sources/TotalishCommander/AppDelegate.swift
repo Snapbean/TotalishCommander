@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         edit.addItem(withTitle: "Invert Selection", action: #selector(MainWindowController.invertMarks(_:)), keyEquivalent: "i")
         edit.addItem(.separator())
         edit.addItem(withTitle: "Quick Filter", action: #selector(MainWindowController.quickFilter(_:)), keyEquivalent: "f")
+        edit.addItem(withTitle: "Clear Filter", action: #selector(MainWindowController.clearFilter(_:)), keyEquivalent: "") // Esc
         main.addItem(submenu: edit, title: "Edit")
 
         let view = NSMenu(title: "View")

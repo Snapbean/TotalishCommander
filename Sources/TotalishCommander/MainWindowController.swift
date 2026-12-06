@@ -468,8 +468,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             let errors = await Task.detached(priority: .userInitiated, operation: work).value
             endActivity(activity)
             if let row { progressList.finish(row) }
-            left.clearMarks()
-            right.clearMarks()
+            left.clearVisibleMarks()
+            right.clearVisibleMarks()
             active.reload(focus: focus)
             inactive.reload()
             report(errors)
