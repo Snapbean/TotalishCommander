@@ -292,7 +292,7 @@ public enum Transfers {
         return items.filter { !$0.isParentLink }
     }
 
-    private static func rename(_ source: URL, to target: URL) throws {
+    static func rename(_ source: URL, to target: URL) throws {
         if source.isRemote { try SFTP.rename(source, to: target) }
         else { try FileManager.default.moveItem(at: source, to: target) }
     }

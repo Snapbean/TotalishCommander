@@ -34,6 +34,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F5 | Copy marked files (or file under cursor) to the other panel |
 | F6 | Move to the other panel |
 | ⇧F6 | Rename |
+| ⌃M | Multi-rename the marked files (or the file under the cursor) by a rule, with a preview |
+| ⌘Z | Undo the last multi-rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
 | ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running, the most recent command-bar command |
@@ -58,6 +60,21 @@ field stays at the bottom of the panel and the status line says how many entries
 the status line, type-to-jump and F5 / F6 / F8 then work on the visible entries only. Marks on hidden
 entries are kept, also across a copy, move or delete, and count again once the filter is cleared; only
 ⌘⇧A removes them too. Esc, or Edit → Clear Filter, removes the filter, and so does changing the folder.
+
+Multi-rename (⌃M) builds each new name in three steps and shows old → new names as you type:
+
+1. the name pattern: `[N]` name without extension, `[E]` extension, `[C]` counter (start, step and number
+   of digits are set below it; it counts in the panel's sort order), `[D]` the file's modification date
+   as `2026-12-06`; everything else is literal. The default `[N].[E]` keeps the name.
+2. search & replace on the whole name, as plain text or as a regular expression (`$1` in the replacement
+   refers to a group),
+3. the case: lowercase or UPPERCASE for the whole name, Title Case for the name without its extension.
+
+New names that occur twice, already exist in the folder or are not valid names are shown in red, and
+Rename stays disabled until they are gone. Files may swap names or shift along (a → b, b → c). Names are
+compared ignoring case, so nothing collides on case-insensitive disks. The folder is checked again right
+before renaming, hidden files included; if anything is in the way, or one rename fails, nothing is
+renamed. ⌘Z undoes the last multi-rename, in whatever folder it was, until the app quits.
 
 The go-to list ranks the folders you visited by how often and how recently you opened them, like
 [zoxide](https://github.com/ajeetdsouza/zoxide): the words you type must occur in the path in that order,
@@ -93,7 +110,7 @@ and Windows (OpenSSH Server).
 - Browse, sort, mark as usual; Enter / F3 download a temporary copy to open / preview it.
 - F5 / F6 between any two panels: local ↔ remote and remote ↔ remote (relayed through this Mac).
   Moving within one machine is a rename.
-- F7, ⇧F6 and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
+- F7, ⇧F6, ⌃M (with its undo) and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.
 - Remote panels aren't restored at launch.

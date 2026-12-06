@@ -59,6 +59,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         files.addItem(item("Copy…", #selector(MainWindowController.copyFiles(_:)), fkey: NSF5FunctionKey))
         files.addItem(item("Move…", #selector(MainWindowController.moveFiles(_:)), fkey: NSF6FunctionKey))
         files.addItem(item("Rename…", #selector(MainWindowController.renameFile(_:)), fkey: NSF6FunctionKey, modifiers: .shift))
+        files.addItem(withTitle: "Multi-Rename…", action: #selector(MainWindowController.multiRename(_:)), keyEquivalent: "m")
+            .keyEquivalentModifierMask = .control
         files.addItem(item("New Folder…", #selector(MainWindowController.makeDirectory(_:)), fkey: NSF7FunctionKey))
         files.addItem(item("Move to Trash…", #selector(MainWindowController.deleteFiles(_:)), fkey: NSF8FunctionKey))
         files.addItem(.separator())
@@ -66,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         main.addItem(submenu: files, title: "Files")
 
         let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo Multi-Rename", action: #selector(MainWindowController.undoMultiRename(_:)), keyEquivalent: "z")
+        edit.addItem(.separator())
         // Standard items keep text editing working in dialogs; in a panel, Select All marks all files.
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
