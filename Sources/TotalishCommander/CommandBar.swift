@@ -39,7 +39,7 @@ final class CommandBar: NSTextField, NSTextFieldDelegate {
 
 // MARK: - Terminal and command bar (F9 / ⇧F9)
 
-extension MainWindowController: NSMenuItemValidation {
+extension MainWindowController {
     /// Bundle identifier of the chosen terminal app.
     private static let terminalKey = "terminalApp"
 
@@ -57,13 +57,13 @@ extension MainWindowController: NSMenuItemValidation {
         UserDefaults.standard.set(sender.representedObject as? String, forKey: Self.terminalKey)
     }
 
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(chooseTerminalApp(_:)),
-           let app = Terminal.apps.first(where: { $0.bundleIdentifier == menuItem.representedObject as? String }) {
-            menuItem.state = app.bundleIdentifier == terminalApp.bundleIdentifier ? .on : .off
-            return isInstalled(app)
+    /// A Terminal App item: checked when it is the chosen one, enabled when the app is installed.
+    func validateTerminalApp(_ menuItem: NSMenuItem) -> Bool {
+        guard let app = Terminal.apps.first(where: { $0.bundleIdentifier == menuItem.representedObject as? String }) else {
+            return false
         }
-        return true
+        menuItem.state = app.bundleIdentifier == terminalApp.bundleIdentifier ? .on : .off
+        return isInstalled(app)
     }
 
     /// F9: a terminal window in the active panel's folder. A local folder is opened with the terminal app;

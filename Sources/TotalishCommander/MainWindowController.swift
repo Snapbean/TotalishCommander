@@ -587,3 +587,20 @@ extension MainWindowController {
         }
     }
 }
+
+// MARK: - Menu validation
+
+/// The one place where menu items are disabled or checked; every feature adds its case here.
+extension MainWindowController: NSMenuItemValidation {
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(clearFilter(_:)):
+            // Clear Filter needs a filter (or its field, while one is being typed).
+            return !active.filterField.isHidden
+        case #selector(chooseTerminalApp(_:)):
+            return validateTerminalApp(menuItem)
+        default:
+            return true
+        }
+    }
+}

@@ -17,13 +17,6 @@ extension MainWindowController {
     }
 }
 
-extension MainWindowController: NSMenuItemValidation {
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        // Clear Filter needs a filter (or its field, while one is being typed).
-        menuItem.action != #selector(clearFilter(_:)) || !active.filterField.isHidden
-    }
-}
-
 // MARK: - Quick filter field
 
 /// The quick filter's input at the bottom of a panel; visible exactly while that panel is filtered or
