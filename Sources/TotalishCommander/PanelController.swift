@@ -335,6 +335,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         updateStatus()
     }
 
+    /// Marks exactly `urls` among the visible entries (compare folders).
+    func setMarks(_ urls: Set<URL>) {
+        marked.subtract(items.map(\.url))
+        marked.formUnion(urls)
+        table.reloadData()
+        updateStatus()
+    }
+
     // MARK: - Quick filter
 
     /// Narrows the rows to the names containing `text` (or matching it, when it has wildcards). ".." always stays.

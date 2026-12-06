@@ -130,6 +130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 .representedObject = app.bundleIdentifier
         }
         commands.addItem(submenu: terminals, title: "Terminal App")
+        commands.addItem(.separator())
+        commands.addItem(item("Compare Folders", #selector(MainWindowController.compareFolders(_:)),
+                              fkey: NSF2FunctionKey, modifiers: .shift))
+        commands.addItem(withTitle: "Synchronize Folders…", action: #selector(MainWindowController.synchronizeFolders(_:)),
+                         keyEquivalent: "s").keyEquivalentModifierMask = .control
         main.addItem(submenu: commands, title: "Commands")
 
         return main

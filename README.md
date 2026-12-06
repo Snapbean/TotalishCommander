@@ -49,6 +49,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘= | Show the active panel's folder in the other panel |
 | F9 | Open a terminal in the active panel's folder (remote: `ssh` to the machine, in that folder) |
 | ⇧F9 | Command bar: type a command, Return runs it in the active panel's folder, Esc goes back to the panel |
+| ⇧F2 | Compare the two panels: marks what the other panel lacks or has in an older or different version |
+| ⌃S | Synchronize the two panels' folders, after a preview of every copy |
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for each existing
 file you choose Overwrite, Overwrite if Newer (only when the source was modified later), Skip,
@@ -114,6 +116,26 @@ replace a file created under that name in that instant.) If anything is in the w
 what was already renamed is put back; should that fail too, the message says which file now has which name.
 ⌘Z undoes the last multi-rename, in whatever folder it was, until the app quits.
 
+Compare (⇧F2) looks at what the two panels show, without going into folders, and replaces the marks in
+both: in each panel, the entries that the other one doesn't have, that are newer than there, or that
+have the same date but another size. Files count as the same when size and modification date agree;
+contents are not read.
+
+Synchronize (⌃S) compares the two folders with everything below them and lists each difference with
+what will happen to it: → copy to the right, ← copy to the left, or skip. By default the missing and the
+older side get the other one's file, and files that differ in size only are skipped. Direction chooses
+Both ways, Left → Right or Right → Left (choosing one starts over from its defaults). In the list,
+→ / ← / Space / Backspace (or the buttons) set copy to right / copy to left / skip / delete for the
+selected entries. Nothing is changed before you press Synchronize, and nothing is ever deleted unless
+you set an entry to delete, which is possible for entries that exist on one side only and is asked
+about once more. Deleted local entries go to the Trash; remote ones are gone for good.
+A folder that exists on one side only is one entry, copied or deleted with all it holds. Names starting
+with a dot are compared only while hidden files are shown (⌘⇧.). The synchronization is one transfer in
+the queue, with progress, Pause and Cancel like a copy; a cancel also stops it before anything is
+deleted. A file that changed or appeared at a target after the preview is not overwritten or deleted
+but listed at the end. Local dates are compared to the second, dates of remote files to the minute or
+day (see below). Both commands need two different folders, neither inside the other.
+
 The go-to list ranks the folders you visited by how often and how recently you opened them, like
 [zoxide](https://github.com/ajeetdsouza/zoxide): the words you type must occur in the path in that order,
 the last one in the folder's own name. ↑/↓ pick another match, Return opens it. A typed path that exists
@@ -156,6 +178,8 @@ and Windows (OpenSSH Server).
 - "Overwrite if Newer" compares to the minute with remote files, the precision of an SFTP listing,
   and to the day where the listing shows no time (files older than half a year, or dated ahead of
   this Mac's clock).
+- Compare (⇧F2) and Synchronize (⌃S) work local ↔ remote and remote ↔ remote, with dates compared at
+  the same precision: a file changed within the same minute, at the same size, is not seen as different.
 - F7, ⇧F6, ⌃M (with its undo) and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
 - Folder sizes (Space, ⌥⇧Return) come from `du -skx` run on the machine over `ssh`, one folder at a time.
   Needs a POSIX-like shell and `du` there; on a machine without them (Windows) you get a message instead of a size.
@@ -165,7 +189,8 @@ and Windows (OpenSSH Server).
 
 Remote integration test (opt-in, works in a scratch folder under `/tmp`):
 `TC_REMOTE_TEST_HOST=workserver swift test --filter remoteRoundTrip`
-(pause and resume: `--filter remoteTransferResumes`; folder sizes: `--filter remoteFolderSize`)
+(pause and resume: `--filter remoteTransferResumes`; folder sizes: `--filter remoteFolderSize`;
+compare and synchronize: `--filter remoteCompareAndSync`)
 
 **Function keys:** on Mac keyboards, F5–F8 need `fn` unless *System Settings → Keyboard → Keyboard
 Shortcuts → Function Keys → Use F1, F2, etc. keys as standard function keys* is on.

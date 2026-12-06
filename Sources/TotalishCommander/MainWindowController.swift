@@ -2,8 +2,8 @@ import AppKit
 import TotalishCore
 
 final class MainWindowController: NSWindowController, NSWindowDelegate, PanelControllerDelegate {
-    private let left: PanelController
-    private let right: PanelController
+    let left: PanelController
+    let right: PanelController
     private(set) var active: PanelController
     var inactive: PanelController { active === left ? right : left }
     /// Descriptions of running background work; the newest one is shown in the title bar.
@@ -294,11 +294,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// (by target, see `Transfers.conflicts` and `Transfers.resolve`); any that only turn up while the
     /// job waits or runs are skipped and reported.
     func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictChoice] = [:], title: String) {
+        enqueue(title: title) { progress in
+            Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices, progress: progress)
+        }
+    }
+
+    /// Runs `work` as a job in the transfer queue, see above; it must follow the progress it is given.
+    func enqueue(title: String, work: @escaping @Sendable (TransferProgress) -> [TransferError]) {
         let activity = beginActivity(title)
         var queued: TransferQueue.Job?
-        let job = transfers.add({ progress in
-            Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices, progress: progress)
-        }, completion: { [weak self] errors in
+        let job = transfers.add(work, completion: { [weak self] errors in
             guard let self, let queued else { return }
             endActivity(activity)
             progressList.finish(queued)
@@ -695,6 +700,8 @@ extension MainWindowController: NSMenuItemValidation {
             return isCalculatingFolderSizes || !transfers.jobs.isEmpty || !commandBar.running.isEmpty
         case #selector(calculateFolderSizes(_:)):
             return !visibleFolders.isEmpty
+        case #selector(compareFolders(_:)), #selector(synchronizeFolders(_:)):
+            return canCompareFolders
         default:
             return true
         }
