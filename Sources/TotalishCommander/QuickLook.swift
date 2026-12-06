@@ -48,9 +48,9 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
         panel.orderFront(nil)
     }
 
-    /// Escape closes the preview.
+    /// Escape closes the preview; without one it clears the active panel's quick filter.
     override func cancelOperation(_ sender: Any?) {
-        if isQuickLookVisible { QLPreviewPanel.shared().orderOut(nil) }
+        if isQuickLookVisible { QLPreviewPanel.shared().orderOut(nil) } else { active.clearFilter() }
     }
 
     func panelCursorDidMove(_ panel: PanelController) {

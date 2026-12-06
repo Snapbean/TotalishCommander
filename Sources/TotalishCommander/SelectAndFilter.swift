@@ -1,0 +1,68 @@
+import AppKit
+import TotalishCore
+
+// MARK: - Commands (⌘S / ⌘D / ⌘I / ⌘F, or Num+ / Num− / Num* on a keyboard with a keypad)
+
+extension MainWindowController {
+    @objc func markByPattern(_ sender: Any?) { markByPattern(true) }
+    @objc func unmarkByPattern(_ sender: Any?) { markByPattern(false) }
+    @objc func invertMarks(_ sender: Any?) { active.invertMarks() }
+    @objc func quickFilter(_ sender: Any?) { active.beginFilter() }
+
+    private func markByPattern(_ on: Bool) {
+        let verb = on ? "Select" : "Deselect"
+        guard let input = Dialogs.prompt(title: "\(verb) files matching:", value: "*", confirm: verb) else { return }
+        if !active.mark(NamePattern(input), on) { NSSound.beep() }
+    }
+}
+
+// MARK: - Quick filter field
+
+/// The quick filter's input at the bottom of a panel; visible exactly while that panel is filtered or
+/// a filter is being typed.
+final class FilterField: NSSearchField {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        font = Theme.font
+        placeholderString = "Filter: text, or a pattern like *.jpg;*.png"
+        focusRingType = .none
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+extension PanelController: NSSearchFieldDelegate {
+    /// ⌘F: start typing a filter, or go back to editing the current one.
+    func beginFilter() {
+        showFilterField(true)
+        view.window?.makeFirstResponder(filterField)
+    }
+
+    /// Esc: remove the filter. False when there was none.
+    @discardableResult
+    func clearFilter() -> Bool {
+        guard !filterField.isHidden else { return false }
+        closeFilterField()
+        setFilter("")
+        return true
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        setFilter(filterField.stringValue)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            clearFilter()
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)),
+             #selector(NSResponder.moveDown(_:)):
+            // Back to the (still filtered) file list.
+            view.window?.makeFirstResponder(table)
+            if filter.isEmpty { showFilterField(false) }
+        default:
+            return false
+        }
+        return true
+    }
+}

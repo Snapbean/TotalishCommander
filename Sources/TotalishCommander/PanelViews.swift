@@ -32,6 +32,9 @@ final class FileTableView: NSTableView {
         case (51, .command): commandDelegate?.tableDelete(self)          // ⌘⌫ like Finder
         case (49, []), (114, []): commandDelegate?.tableToggleMark(self) // Space, Insert
         case (53, []): NSApp.sendAction(#selector(NSResponder.cancelOperation(_:)), to: nil, from: self) // Esc
+        case (69, []): NSApp.sendAction(#selector(MainWindowController.markByPattern(_:)), to: nil, from: self)   // Num+
+        case (78, []): NSApp.sendAction(#selector(MainWindowController.unmarkByPattern(_:)), to: nil, from: self) // Num−
+        case (67, []): NSApp.sendAction(#selector(MainWindowController.invertMarks(_:)), to: nil, from: self)     // Num*
         case (115, []): moveCursor(to: 0)                                // Home
         case (119, []): moveCursor(to: numberOfRows - 1)                 // End
         case (116, []): moveCursor(by: -visibleRowCount)                 // Page Up

@@ -227,3 +227,29 @@ func remoteEditUploadsSavesAndDetectsConflicts() throws {
     try SFTP.download(remoteFile, to: check)
     #expect(s.read("check.txt") == "v5 local")
 }
+
+/// Marking and filtering by pattern on a real remote listing. Opt-in like `remoteRoundTrip` (same environment variables).
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"] != nil))
+func remoteListingMatchesPatterns() throws {
+    let host = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"]!
+    let base = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_DIR"] ?? "/tmp"
+    let s = try Sandbox()
+    for name in ["a.jpg", "B.JPG", "sp ace 'q' & co.jpg", "report-1.txt", "notes.txt", "jpg/inner.txt"] {
+        try s.file("pics/\(name)")
+    }
+    let remoteRoot = URL.remote(host: host, path: "\(base)/tc-pattern-\(UUID().uuidString)")
+    try SFTP.makeDirectory(remoteRoot)
+    defer { try? SFTP.remove(remoteRoot, isDirectory: true) }
+    let errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [s.root.appendingPathComponent("pics")],
+                                                                    destination: remoteRoot), policy: .skip)
+    #expect(errors.isEmpty, "\(errors)")
+
+    let items = try SFTP.list(remoteRoot.child("pics"), showHidden: true)
+    #expect(items.first?.isParentLink == true)
+    func names(_ pattern: NamePattern) -> [String] { items.filter(pattern.matches).map(\.name).sorted() }
+    #expect(names(NamePattern("*.jpg")) == ["B.JPG", "a.jpg", "sp ace 'q' & co.jpg"])
+    #expect(names(NamePattern("sp ace*;report-?.txt")) == ["report-1.txt", "sp ace 'q' & co.jpg"])
+    #expect(names(NamePattern("*")).count == items.count - 1) // everything but ".."
+    #expect(names(NamePattern("jpg", containing: true)) == ["B.JPG", "a.jpg", "jpg", "sp ace 'q' & co.jpg"])
+    #expect(names(NamePattern("*.png")).isEmpty)
+}

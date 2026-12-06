@@ -19,7 +19,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     weak var delegate: PanelControllerDelegate?
 
     private(set) var directory: URL
+    /// The rows shown: the listing narrowed by the quick filter.
     private(set) var items: [FileItem] = []
+    /// The whole listing of `directory`, including what the quick filter hides.
+    private var allItems: [FileItem] = []
+    private(set) var filter = ""
     private(set) var marked: Set<URL> = []
     var showHidden = false
     private(set) var sortOrder: FileSortOrder
@@ -27,6 +31,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     let table = FileTableView()
     private let header = PanelHeaderView()
     private let status = NSTextField(labelWithString: "")
+    let filterField = FilterField()
+    /// Makes room for `filterField` below the file list while it is shown.
+    private var filterInset: NSLayoutConstraint!
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -58,10 +65,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     }
 
     /// Marked items, or the item under the cursor when nothing is marked. Never includes "..".
+    /// Marks on entries hidden by the quick filter don't count.
     var selectedSources: [URL] {
-        if !marked.isEmpty {
-            return items.filter { marked.contains($0.url) }.map(\.url)
-        }
+        let sources = items.filter { marked.contains($0.url) }.map(\.url)
+        if !sources.isEmpty { return sources }
         guard let item = cursorItem, !item.isParentLink else { return [] }
         return [item.url]
     }
@@ -116,10 +123,13 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         // Header and file list share one rounded card.
         let frame = PanelCardView()
         frame.wantsLayer = true
-        for v in [header, scroll] as [NSView] {
+        for v in [header, scroll, filterField] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             frame.addSubview(v)
         }
+        filterField.delegate = self
+        filterField.isHidden = true
+        filterInset = scroll.bottomAnchor.constraint(equalTo: frame.bottomAnchor)
 
         status.font = Theme.smallFont
         status.textColor = Theme.dimText
@@ -136,7 +146,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: frame.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: frame.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: frame.bottomAnchor),
+            filterInset,
+            filterField.leadingAnchor.constraint(equalTo: frame.leadingAnchor, constant: 6),
+            filterField.trailingAnchor.constraint(equalTo: frame.trailingAnchor, constant: -6),
+            filterField.bottomAnchor.constraint(equalTo: frame.bottomAnchor, constant: -5),
             frame.topAnchor.constraint(equalTo: root.topAnchor),
             frame.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             frame.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -196,7 +209,12 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private func apply(_ list: [FileItem], at target: URL, focus: String?) {
         let changed = target != directory
         directory = target
-        items = list
+        if changed, !filterField.isHidden { // the filter belongs to the folder it was typed in
+            filter = ""
+            closeFilterField()
+        }
+        allItems = list
+        items = visible(list)
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
         header.label.stringValue = directory.displayPath
         table.reloadData()
@@ -239,7 +257,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         sortOrder = order
         delegate?.panelDidChangeSort(self)
         let cursorName = cursorItem?.name
-        items = order.sorted(items)
+        allItems = order.sorted(allItems)
+        items = visible(allItems)
         table.reloadData()
         table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0)
     }
@@ -251,9 +270,56 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     }
 
     func markAll() {
-        marked = Set(items.filter { !$0.isParentLink }.map(\.url))
+        marked.formUnion(items.filter { !$0.isParentLink }.map(\.url))
         table.reloadData()
         updateStatus()
+    }
+
+    /// Marks or unmarks the visible entries matching `pattern`; false when there are none.
+    func mark(_ pattern: NamePattern, _ on: Bool) -> Bool {
+        let urls = items.filter(pattern.matches).map(\.url)
+        if on { marked.formUnion(urls) } else { marked.subtract(urls) }
+        table.reloadData()
+        updateStatus()
+        return !urls.isEmpty
+    }
+
+    /// Flips the marks of the visible entries.
+    func invertMarks() {
+        marked.formSymmetricDifference(items.filter { !$0.isParentLink }.map(\.url))
+        table.reloadData()
+        updateStatus()
+    }
+
+    // MARK: - Quick filter
+
+    /// Narrows the rows to the names containing `text` (or matching it, when it has wildcards). ".." always stays.
+    func setFilter(_ text: String) {
+        filter = text
+        let cursorName = cursorItem.flatMap { $0.isParentLink ? nil : $0.name }
+        items = visible(allItems)
+        table.reloadData()
+        // Stay on the same file; from ".." or a file the filter hid, go to the first match.
+        let firstMatch = !filter.isEmpty && items.count > 1 && items[0].isParentLink ? 1 : 0
+        table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? firstMatch)
+        updateStatus()
+    }
+
+    private func visible(_ list: [FileItem]) -> [FileItem] {
+        let pattern = NamePattern(filter, containing: true)
+        return pattern.isEmpty ? list : list.filter { $0.isParentLink || pattern.matches($0) }
+    }
+
+    func showFilterField(_ show: Bool) {
+        filterField.isHidden = !show
+        filterInset.constant = show ? -(filterField.intrinsicContentSize.height + 10) : 0
+    }
+
+    /// Empties and hides the field; the keyboard goes back to the file list.
+    func closeFilterField() {
+        filterField.stringValue = ""
+        if filterField.currentEditor() != nil { view.window?.makeFirstResponder(table) }
+        showFilterField(false)
     }
 
     private func goUp() {
@@ -302,7 +368,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let markedFiles = files.filter { marked.contains($0.url) }
         let markedDirs = dirs.filter { marked.contains($0.url) }
         let fmt = Self.sizeFormatter
-        status.stringValue = String(
+        let hidden = allItems.count - items.count
+        status.stringValue = (filter.isEmpty ? "" : "Filter \"\(filter)\" hides \(hidden): ") + String(
             format: "%@ / %@ in %d / %d file(s), %d / %d dir(s)",
             fmt.string(fromByteCount: markedFiles.reduce(0) { $0 + $1.size }),
             fmt.string(fromByteCount: files.reduce(0) { $0 + $1.size }),

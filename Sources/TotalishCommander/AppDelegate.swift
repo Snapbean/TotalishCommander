@@ -71,6 +71,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(withTitle: "Deselect All", action: #selector(MainWindowController.unmarkAll(_:)), keyEquivalent: "A")
+        edit.addItem(withTitle: "Select by Pattern…", action: #selector(MainWindowController.markByPattern(_:)), keyEquivalent: "s")
+        edit.addItem(withTitle: "Deselect by Pattern…", action: #selector(MainWindowController.unmarkByPattern(_:)), keyEquivalent: "d")
+        edit.addItem(withTitle: "Invert Selection", action: #selector(MainWindowController.invertMarks(_:)), keyEquivalent: "i")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Quick Filter", action: #selector(MainWindowController.quickFilter(_:)), keyEquivalent: "f")
         main.addItem(submenu: edit, title: "Edit")
 
         let view = NSMenu(title: "View")
