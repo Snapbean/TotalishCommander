@@ -9,6 +9,7 @@ A keyboard-first, two-panel file manager for macOS, inspired by Total Commander.
 ./scripts/make-app.sh          # builds build/TotalishCommander.app
 open build/TotalishCommander.app
 swift test                     # core file-operation tests
+swift scripts/make-icon.swift  # only after changing the icon drawing: rewrites Resources/AppIcon.icns
 ```
 
 Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
