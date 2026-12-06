@@ -31,10 +31,17 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private(set) var sortOrder: FileSortOrder
     /// Folder sizes calculated with Space or ⌥⇧Return, by URL. Forgotten whenever the folder is listed again.
     private(set) var folderSizes: [URL: Int64] = [:]
-    /// Folders whose size is being calculated, or waiting for it.
+    /// Folders waiting for their size, in order; the first one is being measured. One at a time:
+    /// each is a blocking walk or an ssh session.
+    private var sizeQueue: [URL] = []
+    /// The same folders, for looking one up.
     private var sizesPending: Set<URL> = []
-    /// The calculations under way, for cancelling them.
-    private var sizeRuns: [TransferProgress] = []
+    /// The waiting folders whose failure is worth an alert: asked for with ⌥⇧Return, not with Space.
+    private var sizeAlerts: Set<URL> = []
+    /// The run working through `sizeQueue`, for cancelling it.
+    private var sizeRun: TransferProgress?
+    /// Sizes have arrived that the table will show in a moment.
+    private var sizeRefreshScheduled = false
 
     let table = FileTableView()
     private let header = PanelHeaderView()
@@ -59,6 +66,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         self.directory = directory
         self.sortOrder = sortOrder
         super.init(nibName: nil, bundle: nil)
+        // Quitting ends a size calculation, so no `du` is left behind on its ssh connection.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.cancelSizing() }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -179,7 +191,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// Loads `url`; the cursor lands on `focus` (by name) when given, otherwise on the first entry.
     /// Local folders load synchronously (returns false on failure); remote ones load in the background.
     @discardableResult
-    func navigate(to url: URL, focus: String? = nil) -> Bool {
+    func navigate(to url: URL, focus: String? = nil, keepSizes: Bool = false) -> Bool {
         loadGeneration += 1
         isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
         if url.isRemote {
@@ -188,7 +200,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
         let target = url.standardizedFileURL
         do {
-            apply(try DirectoryLister.list(target, showHidden: showHidden, sort: sortOrder), at: target, focus: focus)
+            apply(try DirectoryLister.list(target, showHidden: showHidden, sort: sortOrder), at: target, focus: focus,
+                  keepSizes: keepSizes)
             return true
         } catch {
             delegate?.showError("Cannot open \(target.path):\n\(error.localizedDescription)")
@@ -214,17 +227,27 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
     }
 
-    private func apply(_ list: [FileItem], at target: URL, focus: String?) {
+    private func apply(_ list: [FileItem], at target: URL, focus: String?, keepSizes: Bool = false) {
         let changed = target != directory
         directory = target
         if changed, !filterField.isHidden { // the filter belongs to the folder it was typed in
             filter = ""
             closeFilterField()
         }
-        if changed { cancelSizing() }
-        folderSizes = [:] // the listing is new, the sizes might not be true any more
-        allItems = list
-        items = visible(list)
+        // The listing is new, so the sizes might not be true any more: they go, and what was still being
+        // calculated starts over. Only the automatic refresh keeps the sizes of folders that look untouched.
+        let waiting = changed ? [] : sizeQueue.filter { url in list.contains { $0.url == url && $0.isDirectory } }
+        let alerts = sizeAlerts
+        cancelSizing()
+        if keepSizes, !changed {
+            let dates = Dictionary(allItems.map { ($0.url, $0.modified) }, uniquingKeysWith: { first, _ in first })
+            let untouched = Set(list.filter { dates[$0.url] == $0.modified }.map(\.url))
+            folderSizes = folderSizes.filter { untouched.contains($0.key) }
+        } else {
+            folderSizes = [:]
+        }
+        allItems = sortOrder.key == .size && !folderSizes.isEmpty ? sortOrder.sorted(list, folderSizes: folderSizes) : list
+        items = visible(allItems)
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
         header.label.stringValue = directory.displayPath
         table.reloadData()
@@ -232,10 +255,13 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         table.moveCursor(to: row)
         updateStatus()
         if changed { delegate?.panelDidChangeDirectory(self) }
+        calculateSizes(of: waiting, alert: false)
+        sizeAlerts = alerts.intersection(waiting)
     }
 
     /// Re-reads the current directory, keeping the cursor on the same file if it still exists.
-    func reload(focus: String? = nil) {
+    /// `keepSizes` is for the automatic refresh: folder sizes stay where the folder's date hasn't changed.
+    func reload(focus: String? = nil, keepSizes: Bool = false) {
         // A navigation still loading would be discarded by this refresh (e.g. the window regaining focus).
         guard !isLoadingRemote else { return }
         let name = focus ?? cursorItem?.name
@@ -243,7 +269,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             navigate(to: directory, focus: name)
             return
         }
-        if !navigate(to: directory, focus: name) {
+        if !navigate(to: directory, focus: name, keepSizes: keepSizes) {
             // Directory vanished: walk up until something can be listed.
             var url = directory.deletingLastPathComponent()
             while !FileManager.default.fileExists(atPath: url.path), url.path != "/" {
@@ -403,31 +429,42 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
 
     // MARK: - Folder sizes
 
-    /// Calculates the sizes of `folders` in the background, one after the other, and shows each as it arrives.
-    func calculateSizes(of folders: [URL]) {
+    /// Queues `folders` for having their sizes calculated in the background, one after the other.
+    /// With `alert`, the folders that can't be measured are named in a message once the queue is empty;
+    /// without it they just stay `<DIR>`.
+    func calculateSizes(of folders: [URL], alert: Bool) {
         let folders = folders.filter { !sizesPending.contains($0) }
         guard !folders.isEmpty else { return }
+        sizeQueue += folders
         sizesPending.formUnion(folders)
+        if alert { sizeAlerts.formUnion(folders) }
         redrawRows()
+        guard sizeRun == nil else { return } // the run under way gets to them
         let progress = TransferProgress()
-        sizeRuns.append(progress)
-        let what = folders.count == 1 ? "\"\(folders[0].lastPathComponent)\"" : "\(folders.count) folders"
-        let activity = delegate?.beginActivity("Calculating the size of \(what) … (⌘. cancels)")
+        sizeRun = progress
+        let activity = delegate?.beginActivity("Calculating folder sizes … (⌘. cancels)")
         Task {
             var errors: [String] = []
-            for folder in folders {
+            while !progress.isCancelled, let folder = sizeQueue.first {
                 let result = await Task.detached { Result { try FolderSize.measure(folder, progress: progress) } }.value
-                // Cancelled with ⌘. or by leaving the folder: `cancelSizing` has tidied up already.
+                // Cancelled with ⌘. or by a new listing: `cancelSizing` has emptied the queue, and another
+                // run may be at work on a new one.
                 if progress.isCancelled { break }
+                sizeQueue.removeFirst()
                 sizesPending.remove(folder)
                 switch result {
-                case .success(let size): folderSizes[folder] = size
-                case .failure(let error): errors.append("\(folder.lastPathComponent): \(error.localizedDescription)")
+                case .success(let size):
+                    folderSizes[folder] = size
+                case .failure(let error):
+                    if sizeAlerts.contains(folder) { errors.append("\(folder.lastPathComponent): \(error.localizedDescription)") }
                 }
-                showSizes()
+                sizeAlerts.remove(folder)
+                showSizesSoon()
             }
-            sizeRuns.removeAll { $0 === progress }
             if let activity { delegate?.endActivity(activity) }
+            guard !progress.isCancelled else { return }
+            sizeRun = nil
+            showSizes()
             if !errors.isEmpty {
                 let more = errors.count > 15 ? "\n…and \(errors.count - 15) more" : ""
                 delegate?.showError("Cannot calculate the size of:\n" + errors.prefix(15).joined(separator: "\n") + more)
@@ -435,27 +472,49 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
     }
 
-    /// Stops the calculations under way; false when there are none.
+    var isSizing: Bool { sizeRun != nil }
+
+    /// Stops the calculation under way and forgets the folders waiting; false when there is none.
     @discardableResult
     func cancelSizing() -> Bool {
-        guard !sizeRuns.isEmpty else { return false }
-        sizeRuns.forEach { $0.cancel() }
-        sizeRuns = []
+        guard let run = sizeRun else { return false }
+        run.cancel()
+        sizeRun = nil
+        sizeQueue = []
         sizesPending = []
+        sizeAlerts = []
         redrawRows()
         return true
     }
 
-    /// Shows the sizes as they are now. Sorted by size the rows move; the cursor stays on its file.
+    /// Shows the sizes a quarter of a second from now, however many arrive until then.
+    private func showSizesSoon() {
+        guard !sizeRefreshScheduled else { return }
+        sizeRefreshScheduled = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            sizeRefreshScheduled = false
+            showSizes()
+        }
+    }
+
+    /// Shows the sizes as they are now. Sorted by size the rows may move; the cursor stays on its file,
+    /// and the list scrolls only if that file moved.
     private func showSizes() {
-        if sortOrder.key == .size {
-            let cursorName = cursorItem?.name
-            allItems = sortOrder.sorted(allItems, folderSizes: folderSizes)
+        let sorted = sortOrder.key == .size ? sortOrder.sorted(allItems, folderSizes: folderSizes) : allItems
+        if sorted == allItems {
+            redrawRows()
+        } else {
+            let (cursorName, cursorRow) = (cursorItem?.name, table.selectedRow)
+            allItems = sorted
             items = visible(allItems)
             table.reloadData()
-            table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0)
-        } else {
-            redrawRows()
+            let row = cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0
+            if row == cursorRow {
+                table.selectRowIndexes([row], byExtendingSelection: false)
+            } else {
+                table.moveCursor(to: row)
+            }
         }
         updateStatus()
     }
@@ -482,7 +541,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard let item = cursorItem else { return }
         if !item.isParentLink {
             if marked.contains(item.url) { marked.remove(item.url) } else { marked.insert(item.url) }
-            if item.isDirectory, marked.contains(item.url), folderSizes[item.url] == nil { calculateSizes(of: [item.url]) }
+            if item.isDirectory, marked.contains(item.url), folderSizes[item.url] == nil { calculateSizes(of: [item.url], alert: false) }
             table.reloadData(forRowIndexes: [row], columnIndexes: IndexSet(0..<table.numberOfColumns))
             updateStatus()
         }

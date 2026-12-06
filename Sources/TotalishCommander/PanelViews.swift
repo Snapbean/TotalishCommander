@@ -35,8 +35,6 @@ final class FileTableView: NSTableView {
         case (69, []): NSApp.sendAction(#selector(MainWindowController.markByPattern(_:)), to: nil, from: self)   // Num+
         case (78, []): NSApp.sendAction(#selector(MainWindowController.unmarkByPattern(_:)), to: nil, from: self) // Num−
         case (67, []): NSApp.sendAction(#selector(MainWindowController.invertMarks(_:)), to: nil, from: self)     // Num*
-        case (36, [.option, .shift]):                                    // ⌥⇧Return
-            NSApp.sendAction(#selector(MainWindowController.calculateFolderSizes(_:)), to: nil, from: self)
         case (115, []): moveCursor(to: 0)                                // Home
         case (119, []): moveCursor(to: numberOfRows - 1)                 // End
         case (116, []): moveCursor(by: -visibleRowCount)                 // Page Up

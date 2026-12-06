@@ -183,7 +183,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     func windowDidBecomeKey(_ notification: Notification) {
         // Pick up changes made by other apps while we were in the background (local folders only: cheap).
         guard started, activities.isEmpty else { return }
-        for panel in [left, right] where !panel.directory.isRemote { panel.reload() }
+        for panel in [left, right] where !panel.directory.isRemote { panel.reload(keepSizes: true) }
     }
 
     // MARK: - Go to (⌥F1 / ⌥F2 / ⌘⇧G)
@@ -377,7 +377,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         }
     }
 
-    /// ⌘.: cancel the most recently started copy/move.
+    /// ⌘.: stop the folder-size calculations, else cancel the most recently started copy/move, else the newest
+    /// command-bar command.
     @objc func cancelTransfer(_ sender: Any?) {
         // The folder-size calculations go first: they are what the title bar says ⌘. cancels.
         if cancelFolderSizes() || transfers.cancelNewest() { return }
@@ -689,7 +690,9 @@ extension MainWindowController: NSMenuItemValidation {
             menuItem.title = resumes ? "Resume Transfer" : "Pause Transfer"
             return resumes || transfers.pausable != nil
         case #selector(cancelTransfer(_:)):
-            return !transfers.jobs.isEmpty || !commandBar.running.isEmpty
+            // ⌘. goes to the size calculations first, and the item says so.
+            menuItem.title = isCalculatingFolderSizes ? "Stop Folder Sizes" : "Cancel Transfer"
+            return isCalculatingFolderSizes || !transfers.jobs.isEmpty || !commandBar.running.isEmpty
         case #selector(calculateFolderSizes(_:)):
             return !visibleFolders.isEmpty
         default:

@@ -12,10 +12,12 @@ extension MainWindowController {
     /// ⌥⇧Return: calculate the size of every folder shown in the active panel.
     @objc func calculateFolderSizes(_ sender: Any?) {
         guard !visibleFolders.isEmpty else { return NSSound.beep() }
-        active.calculateSizes(of: visibleFolders)
+        active.calculateSizes(of: visibleFolders, alert: true)
     }
 
-    /// ⌘. when neither a transfer nor a command is running: stops the size calculations of both panels.
+    var isCalculatingFolderSizes: Bool { active.isSizing || inactive.isSizing }
+
+    /// ⌘. goes to the size calculations first: stops those of both panels.
     func cancelFolderSizes() -> Bool {
         let cancelled = [active.cancelSizing(), inactive.cancelSizing()]
         return cancelled.contains(true)

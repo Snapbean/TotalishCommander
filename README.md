@@ -39,7 +39,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘Z | Undo the last multi-rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
-| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued, the most recent command-bar command; with neither, the folder-size calculations |
+| ⌘. | Stop the folder-size calculations; with none running, cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued either, the most recent command-bar command |
 | ⌘P | Pause the running copy/move; when none is running, resume the first paused one (or click Pause / Resume on a progress bar) |
 | ⌥F1 / ⌥F2 | Go to, for the left / right panel: This Mac, volumes, Tailscale machines, visited folders, or a typed path |
 | ⌘R | Refresh |
@@ -78,14 +78,21 @@ entries are kept, also across a copy, move or delete, and count again once the f
 ⌘⇧A removes them too. Esc, or Edit → Clear Filter, removes the filter, and so does changing the folder.
 
 Folder sizes are calculated on request, in the background: Space on a folder, or ⌥⇧Return (View → Calculate
-Folder Sizes) for all folders the panel shows, so with a quick filter only the ones it lets through. The Size
-column shows `…` while a folder is being measured and then its size instead of `<DIR>`; the status line counts
-it, and sorting by size (⌘3) orders the folders by it, the ones not measured counting as the smallest. The
-size is the space the folder takes up on disk, like `du`, not the sum of the file lengths; what you may not
-read is left out, and a file with several hard links counts once per link on this Mac. ⌘. stops the
-calculations. A size is as old as the listing: whenever the panel is listed again (⌘R, after a copy, move,
-delete or command, when the app comes back to the front) the sizes are dropped rather than shown stale, and
-leaving the folder also stops what is still being calculated.
+Folder Sizes) for all folders the panel shows, so with a quick filter only the ones it lets through. Each
+panel measures one folder at a time. The Size column shows `…` while a folder waits or is being measured and
+then its size instead of `<DIR>`; the status line counts it, and sorting by size (⌘3) orders the folders by
+it, the ones not measured counting as the smallest. The size is the space the folder takes up on disk, like
+`du`, not the sum of the file lengths; what you may not read and volumes mounted inside the folder are left
+out, and a file with several hard links counts once per link on this Mac. A folder that can't be measured
+at all stays `<DIR>`; after ⌥⇧Return a message names those folders. ⌘. stops the calculations, and so does
+leaving the folder.
+
+A size is as old as its calculation. ⌘R and everything the app itself changes (copy, move, delete, rename,
+new folder, a command, showing hidden files) drop the sizes, and folders still waiting are measured afresh.
+The automatic refresh when the window gets the keyboard back (from another app, or from one of the app's own
+dialogs) keeps the size of every folder whose modification date is unchanged; that date moves when something
+is added to or removed from the folder itself, not when something changes deeper inside it, so press ⌘R
+before trusting an old size.
 
 Multi-rename (⌃M) builds each new name in three steps and shows old → new names as you type:
 
@@ -150,7 +157,7 @@ and Windows (OpenSSH Server).
   and to the day where the listing shows no time (files older than half a year, or dated ahead of
   this Mac's clock).
 - F7, ⇧F6, ⌃M (with its undo) and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
-- Folder sizes (Space, ⌥⇧Return) come from `du -sk` run on the machine over `ssh`, one folder at a time.
+- Folder sizes (Space, ⌥⇧Return) come from `du -skx` run on the machine over `ssh`, one folder at a time.
   Needs a POSIX-like shell and `du` there; on a machine without them (Windows) you get a message instead of a size.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.

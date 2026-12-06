@@ -9,7 +9,7 @@ public enum FolderSize {
         folder.isRemote ? try remote(folder, progress: progress) : try local(folder, progress: progress)
     }
 
-    /// Walks the tree. Symlinks count as themselves, they are not followed.
+    /// Walks the tree. Symlinks count as themselves, they are not followed, and neither are volumes mounted below.
     private static func local(_ folder: URL, progress: TransferProgress?) throws -> Int64 {
         let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey]
         // A subfolder that can't be read is skipped; the folder itself failing is an error.
@@ -34,8 +34,10 @@ public enum FolderSize {
     }
 
     /// Run in the folder itself, so the total is the line "<kilobytes><tab>." whatever the folder is called.
-    /// `-s` and `-k` mean the same to GNU, BSD and BusyBox `du`.
-    static let duCommand = "du -sk ."
+    /// `-s`, `-k` and `-x` mean the same to GNU, BSD and BusyBox `du`; `-x` stays on the folder's file system,
+    /// as the local walk does. `command` skips an alias or function called du. The complaints about unreadable
+    /// subfolders are dropped, so that they can't push the total beyond what `Shell.run` keeps of the output.
+    static let duCommand = "command du -skx . 2>/dev/null"
 
     private static func remote(_ folder: URL, progress: TransferProgress?) throws -> Int64 {
         let result = try Shell.run(duCommand, in: folder, progress: progress)
@@ -48,8 +50,8 @@ public enum FolderSize {
         return size
     }
 
-    /// The total in bytes from what `du -sk .` printed. Its complaints about unreadable subfolders, which
-    /// come with the total, are skipped: only a line that is exactly a number and "." counts.
+    /// The total in bytes from what `du -sk .` printed. Anything else in the output (a shell's greeting, du's
+    /// complaints where they aren't dropped) is skipped: only a line that is exactly a number and "." counts.
     static func parseDu(_ output: String) -> Int64? {
         for line in output.split(whereSeparator: \.isNewline).reversed() {
             guard let match = line.wholeMatch(of: /(\d+)[ \t]+\./), let kilobytes = Int64(match.1) else { continue }

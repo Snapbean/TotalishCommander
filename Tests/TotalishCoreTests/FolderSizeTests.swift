@@ -34,7 +34,7 @@ import Testing
     #expect(FolderSize.parseDu("99999999999999999999999\t.\n") == nil)
 }
 
-/// What `du -sk .` says about a local folder, through the same command line and parser as for a remote one.
+/// What `du` says about a local folder, through the same command line and parser as for a remote one.
 private func du(_ folder: URL) throws -> Int64? {
     FolderSize.parseDu(try Shell.run(FolderSize.duCommand, in: folder).output)
 }
@@ -83,6 +83,30 @@ private func du(_ folder: URL) throws -> Int64? {
     let progress = TransferProgress()
     progress.cancel()
     #expect(throws: TransferCancelled.self) { try FolderSize.measure(s.root.appendingPathComponent("data"), progress: progress) }
+}
+
+@Test func unreadableSubfolderIsLeftOutAndUnreadableFolderFails() throws {
+    let s = try Sandbox()
+    let big = String(repeating: "x", count: 300_000)
+    try s.file("data/open/a.bin", big)
+    try s.file("data/locked/b.bin", big)
+    let data = s.root.appendingPathComponent("data"), locked = data.appendingPathComponent("locked")
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+
+    let size = try FolderSize.measure(data)
+    #expect(size >= 300_000 && size < 600_000)
+    #expect(try du(data) == size) // du leaves it out as well, and its complaint doesn't get in the way
+    #expect(throws: (any Error).self) { try FolderSize.measure(locked) }
+}
+
+@Test func cancellingStopsAWalkUnderWay() {
+    // A tree that takes seconds to walk; nothing in it is opened.
+    let progress = TransferProgress()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { progress.cancel() }
+    let start = Date()
+    #expect(throws: TransferCancelled.self) { try FolderSize.measure(URL(fileURLWithPath: "/System/Library"), progress: progress) }
+    #expect(Date().timeIntervalSince(start) < 3)
 }
 
 @Test func sortsFoldersByTheirCalculatedSize() {
