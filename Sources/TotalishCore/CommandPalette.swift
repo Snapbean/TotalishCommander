@@ -36,6 +36,14 @@ public enum FuzzyMatch {
             .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
             .map(\.item)
     }
+
+    /// The row the cursor starts on in a filtered list, given which rows can be run; nil for no rows.
+    /// A typed query selects its best match even when that is disabled, so that Return never runs
+    /// a weaker match instead. Only the unfiltered list skips ahead to the first row that can be run.
+    public static func initialRow(query: String, enabled: [Bool]) -> Int? {
+        guard !enabled.isEmpty else { return nil }
+        return query.allSatisfy(\.isWhitespace) ? enabled.firstIndex(of: true) ?? 0 : 0
+    }
 }
 
 /// Renders a menu key equivalent the way the README writes it: "⌘⇧G", "F5", "⌥F1".
@@ -54,9 +62,8 @@ public enum KeyShortcut {
 
     /// Keys that do not print as themselves, by their AppKit key-equivalent character.
     private static let names: [Character: String] = [
-        "\u{08}": "⌫", "\u{7F}": "⌫", "\u{F728}": "⌦", "\r": "↩", "\u{03}": "⌤", "\t": "Tab", "\u{19}": "Tab",
-        " ": "Space", "\u{1B}": "Esc", "\u{F700}": "↑", "\u{F701}": "↓", "\u{F702}": "←", "\u{F703}": "→",
-        "\u{F729}": "Home", "\u{F72B}": "End", "\u{F72C}": "PgUp", "\u{F72D}": "PgDn",
+        "\u{08}": "⌫", "\u{7F}": "⌦", "\u{F728}": "⌦", "\r": "↩", "\t": "Tab", "\u{19}": "Tab",
+        " ": "Space", "\u{1B}": "Esc",
     ]
 
     /// `key` is a menu item's key equivalent: a character, where an uppercase letter implies Shift and

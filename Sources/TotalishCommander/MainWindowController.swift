@@ -711,6 +711,8 @@ extension MainWindowController: NSMenuItemValidation {
         // While the find window has the keyboard, the keys of the panel commands don't reach the panel behind it.
         if finder.hasKeyboard, !isFindCommand(menuItem.action) { return false }
         switch menuItem.action {
+        case #selector(toggleQuickLook(_:)):
+            return canToggleQuickLook
         case #selector(copyFiles(_:)), #selector(moveFiles(_:)):
             return !active.selectedSources.isEmpty
         case #selector(deleteFiles(_:)):

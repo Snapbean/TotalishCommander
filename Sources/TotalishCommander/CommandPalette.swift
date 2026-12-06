@@ -71,7 +71,7 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
         shown = commands
         super.init()
         buildUI()
-        selectFirstEnabled()
+        selectInitialRow()
     }
 
     private func buildUI() {
@@ -148,10 +148,10 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
         table.scrollRowToVisible(row)
     }
 
-    private func selectFirstEnabled() {
-        let row = shown.firstIndex { $0.enabled } ?? 0
-        if !shown.isEmpty { table.selectRowIndexes([row], byExtendingSelection: false) }
-        table.scrollRowToVisible(0)
+    private func selectInitialRow() {
+        guard let row = FuzzyMatch.initialRow(query: search.stringValue, enabled: shown.map(\.enabled)) else { return }
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
     }
 
     // MARK: - Search field
@@ -159,7 +159,7 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
     func controlTextDidChange(_ obj: Notification) {
         shown = FuzzyMatch.filter(all, query: search.stringValue) { "\($0.title) \($0.menu)" }
         table.reloadData()
-        selectFirstEnabled()
+        selectInitialRow()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {

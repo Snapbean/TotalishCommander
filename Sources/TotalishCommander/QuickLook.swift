@@ -24,6 +24,12 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
         QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
     }
 
+    /// For menu validation: F3 closes an open preview, or there is something to preview
+    /// (not "..", and not a folder on a remote machine or in an archive, which is not copied here).
+    var canToggleQuickLook: Bool {
+        isQuickLookVisible || previewItem.map { !($0.url.needsLocalCopy && $0.isDirectory) } ?? false
+    }
+
     @objc func toggleQuickLook(_ sender: Any?) {
         let unfetched = previewItem.flatMap { $0.url.needsLocalCopy && !$0.isDirectory && previewURL == nil ? $0 : nil }
         // F3 closes an open preview, except on a file in an archive that it has not unpacked: the

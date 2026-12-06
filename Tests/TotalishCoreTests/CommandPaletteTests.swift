@@ -51,6 +51,18 @@ struct CommandPaletteTests {
         #expect(matches("zzz").isEmpty)
     }
 
+    @Test func typedQuerySelectsItsBestMatchEvenWhenDisabled() {
+        // "trash" with the cursor on "..": Move to Trash… (disabled) leads; Return must not run row 1.
+        #expect(FuzzyMatch.initialRow(query: "trash", enabled: [false, true, true]) == 0)
+        #expect(FuzzyMatch.initialRow(query: "trash", enabled: [false]) == 0)
+        // The unfiltered list starts on the first row that can be run.
+        #expect(FuzzyMatch.initialRow(query: "", enabled: [false, false, true]) == 2)
+        #expect(FuzzyMatch.initialRow(query: "  ", enabled: [false, true]) == 1)
+        #expect(FuzzyMatch.initialRow(query: "", enabled: [false, false]) == 0)
+        #expect(FuzzyMatch.initialRow(query: "", enabled: []) == nil)
+        #expect(FuzzyMatch.initialRow(query: "x", enabled: []) == nil)
+    }
+
     @Test func matchesSpecialCharacters() {
         #expect(FuzzyMatch.score("…", in: "Copy…") != nil)
         #expect(FuzzyMatch.score("über", in: "Über TotalishCommander") != nil)
@@ -81,11 +93,12 @@ struct CommandPaletteTests {
     @Test func rendersNamedKeysAndNoShortcut() {
         #expect(KeyShortcut.symbols(key: "", modifiers: .command) == "")
         #expect(KeyShortcut.symbols(key: "\u{08}", modifiers: .command) == "⌘⌫")
+        #expect(KeyShortcut.symbols(key: "\u{7F}", modifiers: .command) == "⌘⌦") // forward delete
+        #expect(KeyShortcut.symbols(key: "\u{F728}", modifiers: []) == "⌦")
         #expect(KeyShortcut.symbols(key: "\t", modifiers: .control) == "⌃Tab")
         #expect(KeyShortcut.symbols(key: "\u{19}", modifiers: .control) == "⌃⇧Tab")
         #expect(KeyShortcut.symbols(key: " ", modifiers: []) == "Space")
         #expect(KeyShortcut.symbols(key: "\r", modifiers: .command) == "⌘↩")
-        #expect(KeyShortcut.symbols(key: "\u{F700}", modifiers: .command) == "⌘↑")
         #expect(KeyShortcut.symbols(key: "e", modifiers: .function) == "fn E")
     }
 }
