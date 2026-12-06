@@ -58,6 +58,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘W | Close the tab (the last tab of a panel stays) |
 | ⌃Tab / ⌃⇧Tab | Next / previous tab |
 | ⌘L | Lock / unlock the tab: a locked tab keeps its folder, going elsewhere opens a new tab |
+| ⌘K | Command palette: every menu action with its shortcut; type to filter, Return runs it for the active panel |
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for each existing
 file you choose Overwrite, Overwrite if Newer (only when the source was modified later), Skip,
@@ -268,6 +269,12 @@ the last one in the folder's own name. ↑/↓ pick another match, Return opens 
 The visited folders live in a plain-text file, `~/Library/Application Support/TotalishCommander/visited-folders.txt`
 (one line per folder: visits, last visit, path). Go → Edit Visited Folders… opens it in your text editor;
 edit or delete lines and save, the app re-reads it the next time it is needed.
+
+The command palette (⌘K) lists everything in the menu bar, so every action and its shortcut can be found
+without this table. Matching is fuzzy: the letters you type must occur in that order, in the action's name or
+its menu (`mt` → Move to Trash…, `sbs` → Sort by Size, `dark` → Appearance › Dark). ↑/↓ pick another match,
+Return runs it, Esc closes. Actions that don't apply right now are greyed out (Rename… on `..`, Cancel Transfer
+with nothing running) or renamed (Move to Trash… becomes Delete Permanently… on a remote panel).
 
 View → Appearance switches between System (follow macOS), Light and Dark; the choice is remembered.
 

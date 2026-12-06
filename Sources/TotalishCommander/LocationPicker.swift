@@ -182,7 +182,7 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
 }
 
 /// The search field keeps focus, so draw the selection as if the list were focused.
-private final class AlwaysActiveCursorRowView: NSTableRowView {
+final class AlwaysActiveCursorRowView: NSTableRowView {
     override var isEmphasized: Bool {
         get { true }
         set {}

@@ -704,12 +704,25 @@ extension MainWindowController {
 
 // MARK: - Menu validation
 
-/// The one place where menu items are disabled or checked; every feature adds its case here.
+/// The one place where menu items are disabled, relabelled or checked; every feature adds its case here.
+/// The command palette (⌘K) shows the result, so add a case rather than only beeping in the action.
 extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         // While the find window has the keyboard, the keys of the panel commands don't reach the panel behind it.
         if finder.hasKeyboard, !isFindCommand(menuItem.action) { return false }
         switch menuItem.action {
+        case #selector(copyFiles(_:)), #selector(moveFiles(_:)):
+            return !active.selectedSources.isEmpty
+        case #selector(deleteFiles(_:)):
+            // There is no Trash over SFTP.
+            menuItem.title = active.directory.isRemote ? "Delete Permanently…" : "Move to Trash…"
+            return !active.selectedSources.isEmpty
+        case #selector(editFile(_:)):
+            return active.cursorItem.map { !$0.isDirectory } ?? false
+        case #selector(renameFile(_:)):
+            return active.cursorItem.map { !$0.isParentLink } ?? false
+        case #selector(showCommandPalette(_:)):
+            return window?.attachedSheet == nil
         case #selector(clearFilter(_:)):
             // Clear Filter needs a filter (or its field, while one is being typed).
             return !active.filterField.isHidden

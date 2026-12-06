@@ -107,6 +107,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.representedObject = choice.value
         }
         view.addItem(submenu: appearance, title: "Appearance")
+        view.addItem(.separator())
+        // Lists every item of this menu bar by itself: new items need no registration.
+        view.addItem(withTitle: "Command Palette…", action: #selector(MainWindowController.showCommandPalette(_:)), keyEquivalent: "k")
         main.addItem(submenu: view, title: "View")
 
         let go = NSMenu(title: "Go")
