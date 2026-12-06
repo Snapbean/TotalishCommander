@@ -10,6 +10,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private var activities: [(id: UUID, text: String)] = []
     private let progressList = TransferProgressList()
     let commandBar = CommandBar()
+    /// Copies and moves run one after the other; each has a row in `progressList`.
+    let transfers = TransferQueue()
     private var started = false
     /// Where each remote machine was last browsed this session, so reopening it returns there.
     private var lastRemoteDirectory: [String: URL] = [:]
@@ -271,7 +273,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             // Planning may need the network (does the target exist? what would be overwritten?).
             let checking = beginActivity("Checking \(destination.displayPath) …")
             let prepared = await Task.detached {
-                Result { () throws -> ([(source: URL, target: URL)], [URL]) in
+                Result { () throws -> ([(source: URL, target: URL)], [Conflict]) in
                     let plan = try Transfers.plan(sources: sources, destination: destination)
                     return (plan, try Transfers.conflicts(in: plan))
                 }
@@ -281,19 +283,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
                 if case .failure(let error) = prepared { showError(error.localizedDescription) }
                 return
             }
-            let policy: ConflictPolicy
-            if conflicts.isEmpty {
-                policy = .skip
-            } else if let chosen = Dialogs.askOverwrite(conflicts) {
-                policy = chosen
-            } else {
-                return
-            }
-            let progress = TransferProgress()
-            run("\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …", progress: progress) {
-                Transfers.transfer(kind, plan: plan, policy: policy, progress: progress)
-            }
+            guard let choices = Transfers.resolve(conflicts, ask: Dialogs.askConflict) else { return }
+            enqueue(kind, plan: plan, choices: choices,
+                    title: "\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …")
         }
+    }
+
+    /// Runs `plan` as a job in the transfer queue: it starts when the jobs before it are done or paused,
+    /// and has its own progress row with Pause and Cancel. Existing files are handled per `choices`
+    /// (by target, see `Transfers.conflicts`); any that only turn up while the job runs are skipped.
+    func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictPolicy] = [:], title: String) {
+        let activity = beginActivity(title)
+        var queued: TransferQueue.Job?
+        let job = transfers.add({ progress in
+            Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices, progress: progress)
+        }, completion: { [weak self] errors in
+            guard let self else { return }
+            endActivity(activity)
+            if let queued { progressList.finish(queued) }
+            finish(errors)
+        })
+        queued = job
+        progressList.add(title: title, job: job, queue: transfers)
     }
 
     /// F4: open the file under the cursor in the default plain-text editor, whatever its type.
@@ -367,7 +378,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// ⌘.: cancel the most recently started copy/move.
     @objc func cancelTransfer(_ sender: Any?) {
-        if !progressList.cancelNewest() && !cancelCommand() { NSSound.beep() }
+        if !transfers.cancelNewest() && !cancelCommand() { NSSound.beep() }
     }
 
     @objc func markAll(_ sender: Any?) { active.markAll() }
@@ -469,21 +480,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     /// Runs a file operation off the main thread, then refreshes both panels and reports errors.
-    /// `focus` puts the active panel's cursor on that name afterwards; `progress` shows a progress bar.
-    private func run(_ description: String, focus: String? = nil, progress: TransferProgress? = nil,
-                     _ work: @escaping @Sendable () -> [TransferError]) {
+    /// `focus` puts the active panel's cursor on that name afterwards.
+    private func run(_ description: String, focus: String? = nil, _ work: @escaping @Sendable () -> [TransferError]) {
         let activity = beginActivity(description)
-        let row = progress.map { progressList.add(title: description, progress: $0) }
         Task {
             let errors = await Task.detached(priority: .userInitiated, operation: work).value
             endActivity(activity)
-            if let row { progressList.finish(row) }
-            left.clearVisibleMarks()
-            right.clearVisibleMarks()
-            active.reload(focus: focus)
-            inactive.reload()
-            report(errors)
+            finish(errors, focus: focus)
         }
+    }
+
+    /// After a file operation: shows what changed in both panels and reports errors.
+    private func finish(_ errors: [TransferError], focus: String? = nil) {
+        left.clearVisibleMarks()
+        right.clearVisibleMarks()
+        active.reload(focus: focus)
+        inactive.reload()
+        report(errors)
     }
 
     /// Downloads a remote file for viewing (cached while it hasn't changed).
@@ -666,6 +679,12 @@ extension MainWindowController: NSMenuItemValidation {
             return !isMultiRenaming && !active.selectedSources.isEmpty
         case #selector(undoMultiRename(_:)):
             return !isMultiRenaming && lastMultiRename != nil
+        case #selector(pauseOrResumeTransfer(_:)):
+            let resumes = transfers.pausable == nil && transfers.resumable != nil
+            menuItem.title = resumes ? "Resume Transfer" : "Pause Transfer"
+            return resumes || transfers.pausable != nil
+        case #selector(cancelTransfer(_:)):
+            return !transfers.jobs.isEmpty || !commandBar.running.isEmpty
         default:
             return true
         }

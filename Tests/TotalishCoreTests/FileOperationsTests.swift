@@ -79,7 +79,7 @@ struct Sandbox {
     let d = try s.dir("left/sub"); try s.file("left/sub/x.txt", "newx"); try s.file("left/sub/y.txt", "y")
     try s.file("right/a.txt", "old"); try s.file("right/sub/x.txt", "oldx")
     let plan = try Transfers.plan(sources: [a, d], destination: s.root.appendingPathComponent("right"))
-    let conflicts = try Transfers.conflicts(in: plan).map(\.lastPathComponent).sorted()
+    let conflicts = try Transfers.conflicts(in: plan).map(\.target.lastPathComponent).sorted()
     #expect(conflicts == ["a.txt", "x.txt"])
 
     Transfers.transfer(.copy, plan: plan, policy: .skip)

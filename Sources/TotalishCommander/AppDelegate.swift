@@ -64,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         files.addItem(item("New Folder…", #selector(MainWindowController.makeDirectory(_:)), fkey: NSF7FunctionKey))
         files.addItem(item("Move to Trash…", #selector(MainWindowController.deleteFiles(_:)), fkey: NSF8FunctionKey))
         files.addItem(.separator())
+        // Retitled "Resume Transfer" by menu validation when nothing runs and a transfer is paused.
+        files.addItem(withTitle: "Pause Transfer", action: #selector(MainWindowController.pauseOrResumeTransfer(_:)), keyEquivalent: "p")
         files.addItem(withTitle: "Cancel Transfer", action: #selector(MainWindowController.cancelTransfer(_:)), keyEquivalent: ".")
         main.addItem(submenu: files, title: "Files")
 

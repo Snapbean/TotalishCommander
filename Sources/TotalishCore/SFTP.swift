@@ -33,7 +33,8 @@ public enum SFTP {
     /// Runs sftp batch commands against `host` and returns stdout.
     /// `onCommand` is called as each command starts (sftp echoes "sftp> <command>" in batch mode).
     @discardableResult
-    /// Cancelling `progress` terminates the sftp process.
+    /// Cancelling `progress` terminates the sftp process; pausing it interrupts the running command,
+    /// which lets sftp leave a clean partial file behind.
     static func run(_ host: String, _ commands: [String], progress: TransferProgress? = nil,
                     onCommand: ((Int) -> Void)? = nil) throws -> String {
         let process = Process()
@@ -50,8 +51,8 @@ public enum SFTP {
         process.standardOutput = output
         process.standardError = errors
         try process.run()
-        progress?.onCancel { process.terminate() }
-        defer { progress?.onCancel(nil) }
+        progress?.onInterrupt { cancelled in cancelled ? process.terminate() : process.interrupt() }
+        defer { progress?.onInterrupt(nil) }
         input.fileHandleForWriting.write(commands.joined(separator: "\n").data(using: .utf8)! + Data("\n".utf8))
         try? input.fileHandleForWriting.close()
         var out = Data()
@@ -172,33 +173,71 @@ public enum SFTP {
     /// Creates `directories` (parents first) on `host` and uploads local files, all in one session.
     static func upload(_ files: [FileCopy], creating directories: [URL], host: String, progress: TransferProgress) throws {
         try runCopies(host: host, setup: directories.map { "-mkdir \(quote($0.remotePath))" }, files: files,
-                      command: { "put -p \(quote($0.from.path)) \(quote($0.to.remotePath))" }, progress: progress)
+                      command: { "\($1 ? "reput" : "put") -p \(quote($0.from.path)) \(quote($0.to.remotePath))" },
+                      progress: progress)
     }
 
     /// Downloads remote files (target folders must exist), all in one session.
     static func download(_ files: [FileCopy], host: String, progress: TransferProgress) throws {
         try runCopies(host: host, setup: [], files: files,
-                      command: { "get -p \(quote($0.from.remotePath)) \(quote($0.to.path))" }, progress: progress)
+                      command: { "\($1 ? "reget" : "get") -p \(quote($0.from.remotePath)) \(quote($0.to.path))" },
+                      progress: progress)
     }
 
     /// Runs one put/get per file in a single batch; sftp's command echo marks when each file starts.
-    private static func runCopies(host: String, setup: [String], files: [FileCopy], command: (FileCopy) -> String,
-                                  progress: TransferProgress) throws {
+    /// After a pause or a lost connection the batch starts again at the file that was in flight, and
+    /// `command` is asked to resume that one (reput/reget) so the bytes that already arrived stay.
+    private static func runCopies(host: String, setup: [String], files: [FileCopy],
+                                  command: (FileCopy, _ resume: Bool) -> String, progress: TransferProgress) throws {
         guard !files.isEmpty || !setup.isEmpty else { return }
-        try progress.checkCancelled()
-        do {
-            try run(host, setup + files.map(command), progress: progress) { index in
-                let file = index - setup.count
-                if file > 0 { progress.finish() }
-                if files.indices.contains(file) {
-                    progress.begin(files[file].to.lastPathComponent, target: files[file].to, size: files[file].size)
+        var next = 0         // the first file that is not complete yet
+        var inFlight = false // files[next] has begun: it may be partly at its target
+        while true {
+            try progress.waitWhilePaused()
+            var resume = false
+            if inFlight {
+                let file = files[next], partial = arrivedSize(of: file)
+                if file.size > 0, partial >= file.size {
+                    // It was stopped just after its last byte: sftp refuses to resume a complete file.
+                    progress.finish()
+                    inFlight = false
+                    next += 1
+                    if next == files.count { return }
+                } else {
+                    resume = partial > 0
                 }
             }
-        } catch {
-            try progress.checkCancelled() // a terminated sftp reports a cancel, not an error
-            throw error
+            let first = next, begun = inFlight
+            let lead = begun ? [] : setup
+            let commands = lead + files[first...].enumerated().map { command($1, resume && $0 == 0) }
+            do {
+                try run(host, commands, progress: progress) { index in
+                    let file = index - lead.count + first
+                    guard file >= first, !(begun && file == first) else { return }
+                    if inFlight { progress.finish() }
+                    progress.begin(files[file].to.lastPathComponent, target: files[file].to, size: files[file].size)
+                    next = file
+                    inFlight = true
+                }
+                break
+            } catch {
+                try progress.checkCancelled() // a terminated sftp reports a cancel, not an error
+                // Losing the connection mid-transfer is not an error either: wait to be resumed.
+                if inFlight, (error as? SFTPError)?.isConnectionFailure == true {
+                    progress.interrupt(error.localizedDescription)
+                }
+                guard progress.isPaused else { throw error }
+            }
         }
-        if !files.isEmpty { progress.finish() }
+        if inFlight { progress.finish() }
+    }
+
+    /// How much of `file` is at its target already (0 when nothing is, or when that cannot be told).
+    private static func arrivedSize(of file: FileCopy) -> Int64 {
+        let bytes = file.to.isRemote
+            ? (try? SFTP.size(of: file.to)) ?? nil
+            : (try? FileManager.default.attributesOfItem(atPath: file.to.path))?[.size] as? Int64
+        return bytes ?? 0
     }
 
     /// Servers with OpenSSH's posix-rename replace an existing `target` silently. `replacing: false` asks for

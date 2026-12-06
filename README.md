@@ -38,7 +38,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘Z | Undo the last multi-rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
-| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running, the most recent command-bar command |
+| ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued, the most recent command-bar command |
+| ⌘P | Pause the running copy/move; when none is running, resume the first paused one (or click Pause / Resume on a progress bar) |
 | ⌥F1 / ⌥F2 | Go to, for the left / right panel: This Mac, volumes, Tailscale machines, visited folders, or a typed path |
 | ⌘R | Refresh |
 | ⌘⇧. | Show / hide hidden files |
@@ -48,8 +49,17 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F9 | Open a terminal in the active panel's folder (remote: `ssh` to the machine, in that folder) |
 | ⇧F9 | Command bar: type a command, Return runs it in the active panel's folder, Esc goes back to the panel |
 
-Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for existing
-files you choose Overwrite, Skip Existing or Cancel.
+Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for each existing
+file you choose Overwrite, Overwrite if Newer (only when the source was modified later), Skip,
+Rename (keep both: the new file becomes `name (2).txt`) or Cancel, which cancels the whole operation.
+"Apply to all" answers the remaining files the same way. Files that only appear at the target after
+you answered are skipped.
+
+Copies and moves form a queue: they run one at a time in the order you started them, each with its own
+progress bar, and you keep working meanwhile. A transfer started while another runs is shown as Queued.
+Pause holds a transfer, also a queued one, and lets the next one start; a paused transfer that you resume
+continues where it stopped as soon as nothing else is running. Cancel removes a transfer; the file it was
+writing is removed, finished files stay.
 
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
 several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces
@@ -115,6 +125,11 @@ and Windows (OpenSSH Server).
 - Browse, sort, mark as usual; Enter / F3 download a temporary copy to open / preview it.
 - F5 / F6 between any two panels: local ↔ remote and remote ↔ remote (relayed through this Mac).
   Moving within one machine is a rename.
+- A paused remote transfer keeps the part of the file that already arrived and continues after it
+  (`sftp`'s `reput` / `reget`). The same happens when the connection is lost mid-transfer: the progress
+  bar shows Interrupted, and Resume carries on once the machine is reachable again.
+  "Overwrite if Newer" compares to the minute with remote files, the precision of an SFTP listing
+  (to the day for files older than half a year).
 - F7, ⇧F6, ⌃M (with its undo) and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.
@@ -122,6 +137,7 @@ and Windows (OpenSSH Server).
 
 Remote integration test (opt-in, works in a scratch folder under `/tmp`):
 `TC_REMOTE_TEST_HOST=workserver swift test --filter remoteRoundTrip`
+(pause and resume: `--filter remoteTransferResumes`)
 
 **Function keys:** on Mac keyboards, F5–F8 need `fn` unless *System Settings → Keyboard → Keyboard
 Shortcuts → Function Keys → Use F1, F2, etc. keys as standard function keys* is on.

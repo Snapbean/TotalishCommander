@@ -98,7 +98,7 @@ func remoteRoundTrip() throws {
     // Upload again with a change: merge reports the conflicting file, skip keeps the old content.
     try s.file("up/a.txt", "A2"); try s.file("up/sub/c.txt", "C")
     let plan = try Transfers.plan(sources: [up], destination: remoteRoot)
-    #expect(try Transfers.conflicts(in: plan).map(\.lastPathComponent).sorted() == ["a.txt", "b.txt", "sp ace 'q' & co.txt"])
+    #expect(try Transfers.conflicts(in: plan).map(\.target.lastPathComponent).sorted() == ["a.txt", "b.txt", "sp ace 'q' & co.txt"])
     errors = Transfers.transfer(.copy, plan: plan, policy: .skip)
     #expect(errors.isEmpty, "\(errors)")
     #expect(try SFTP.item(at: remoteRoot.child("up/sub/c.txt")) != nil)
@@ -166,6 +166,89 @@ func remoteRoundTrip() throws {
     // Delete is permanent and recursive.
     #expect(Transfers.delete([remoteRoot.child("x")]).isEmpty)
     #expect(try SFTP.item(at: remoteRoot.child("x")) == nil)
+}
+
+/// Pausing and resuming remote transfers, against a real machine. Opt-in like `remoteRoundTrip`
+/// (same environment variables). The bytes that arrived before the pause are changed on the sending
+/// side (upload) or in the partial file (download): if they still read as before afterwards, they were not sent again.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"] != nil))
+func remoteTransferResumesWithoutResendingCompletedData() throws {
+    let host = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"]!
+    let base = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_DIR"] ?? "/tmp"
+    let s = try Sandbox()
+    let remoteRoot = URL.remote(host: host, path: "\(base)/tc-resume-\(UUID().uuidString)")
+    try SFTP.makeDirectory(remoteRoot)
+    defer { try? SFTP.remove(remoteRoot, isDirectory: true) }
+
+    // 200 MB, big enough to still be running on a fast link; every block differs, so a resume at the wrong offset shows.
+    let megabyte = 1_048_576, size = Int64(200 * megabyte)
+    let big = try s.file("up/big 'file' & co.bin", "")
+    var block = Data((0..<megabyte).map { _ in UInt8.random(in: 0...255) })
+    let out = try FileHandle(forWritingTo: big)
+    for index in 0..<200 {
+        block[0] = UInt8(index)
+        try out.write(contentsOf: block)
+    }
+    try out.close()
+    let head = try #require(try FileHandle(forReadingFrom: big).read(upToCount: 16))
+
+    /// Runs `plan`, pauses it once more than 5 MB are at the target, calls `whilePaused`, resumes and waits for the end.
+    func transferWithPause(_ plan: Transfers.Plan, partialSize: @escaping () -> Int64,
+                           whilePaused: () throws -> Void) throws -> TransferProgress {
+        let progress = TransferProgress()
+        let finished = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var errors: [TransferError] = []
+        DispatchQueue.global().async {
+            errors = Transfers.transfer(.copy, plan: plan, policy: .skip, progress: progress)
+            finished.signal()
+        }
+        let deadline = Date().addingTimeInterval(60)
+        while partialSize() < 5_000_000, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        progress.pause()
+        // The transfer has stopped when the partial file no longer grows.
+        var partial = partialSize()
+        while true {
+            Thread.sleep(forTimeInterval: 1)
+            let now = partialSize()
+            if now == partial { break }
+            partial = now
+        }
+        #expect(partial >= 5_000_000 && partial < size, "paused at \(partial) bytes")
+        #expect(finished.wait(timeout: .now()) == .timedOut)
+        try whilePaused()
+        progress.resume()
+        #expect(finished.wait(timeout: .now() + 300) == .success)
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(progress.snapshot.totalBytes == size && progress.snapshot.doneBytes == size)
+        #expect(partialSize() == size)
+        return progress
+    }
+
+    func overwrite(_ url: URL, at offset: UInt64, with byte: UInt8) throws {
+        let handle = try FileHandle(forUpdating: url)
+        try handle.seek(toOffset: offset)
+        try handle.write(contentsOf: Data(repeating: byte, count: 16))
+        try handle.close()
+    }
+
+    // Upload, paused midway. The local file's first bytes change during the pause; the server keeps the old ones.
+    let remoteBig = remoteRoot.child(big.lastPathComponent)
+    _ = try transferWithPause(try Transfers.plan(sources: [big], destination: remoteRoot),
+                              partialSize: { ((try? SFTP.size(of: remoteBig)) ?? nil) ?? 0 },
+                              whilePaused: { try overwrite(big, at: 0, with: 0xEE) })
+
+    // Download, paused midway. Bytes 16..<32 of the partial file change during the pause and stay changed.
+    let down = try s.dir("down").appendingPathComponent(big.lastPathComponent)
+    _ = try transferWithPause(try Transfers.plan(sources: [remoteBig], destination: down.deletingLastPathComponent()),
+                              partialSize: { ((try? FileManager.default.attributesOfItem(atPath: down.path))?[.size] as? Int64) ?? 0 },
+                              whilePaused: { try overwrite(down, at: 16, with: 0xDD) })
+
+    let sent = try Data(contentsOf: big, options: .alwaysMapped)
+    let received = try Data(contentsOf: down, options: .alwaysMapped)
+    #expect(received.count == Int(size))
+    #expect(received.prefix(16) == head) // from before the upload's pause: not sent again
+    #expect(received.prefix(32).suffix(16) == Data(repeating: 0xDD, count: 16)) // not downloaded again
+    #expect(received.dropFirst(32) == sent.dropFirst(32)) // everything after the pauses arrived intact
 }
 
 @Test func parsesBatchedListingsOfSeveralFolders() {

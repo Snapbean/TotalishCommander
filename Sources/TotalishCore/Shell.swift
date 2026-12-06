@@ -61,8 +61,8 @@ public enum Shell {
         process.standardError = pipe
         try process.run()
         // The process leads its own process group, so this also ends what the command started.
-        progress?.onCancel { kill(-process.processIdentifier, SIGTERM) }
-        defer { progress?.onCancel(nil) }
+        progress?.onInterrupt { _ in kill(-process.processIdentifier, SIGTERM) }
+        defer { progress?.onInterrupt(nil) }
         let output = collect(pipe.fileHandleForReading.fileDescriptor, from: process)
         process.waitUntilExit()
         // ssh reports its own failures with 255, but so may the remote command: tell them apart by who spoke.

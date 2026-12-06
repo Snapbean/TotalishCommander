@@ -7,8 +7,19 @@ public enum TransferKind: Sendable {
 public enum ConflictPolicy: Sendable {
     /// Replace existing files; directories are merged.
     case overwrite
+    /// Replace existing files that are older than their source, leave the others untouched.
+    case overwriteIfNewer
     /// Leave existing files untouched; directories are still merged.
     case skip
+    /// Keep both: the new file gets a free name like "name (2).txt".
+    case rename
+}
+
+/// A target that already exists and is not simply merged: what would be copied there and what is there now.
+public struct Conflict: Sendable {
+    public let source: FileItem
+    public let existing: FileItem
+    public let target: URL
 }
 
 public struct TransferError: Error, CustomStringConvertible {

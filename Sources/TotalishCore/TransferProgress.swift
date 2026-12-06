@@ -7,13 +7,16 @@ public final class TransferProgress: @unchecked Sendable {
         public let totalBytes: Int64
         public let doneBytes: Int64
         public let currentName: String
+        public let isPaused: Bool
+        /// Why the engine stopped by itself (a lost connection) and waits to be resumed; nil otherwise.
+        public let interruption: String?
 
         public var fraction: Double {
             totalBytes > 0 ? min(1, Double(doneBytes) / Double(totalBytes)) : 0
         }
     }
 
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var total: Int64 = 0
     private var finished: Int64 = 0
     private var currentBytes: Int64 = 0
@@ -21,7 +24,9 @@ public final class TransferProgress: @unchecked Sendable {
     private var currentName = ""
     private var currentTarget: URL?
     private var cancelled = false
-    private var cancelHandler: (() -> Void)?
+    private var paused = false
+    private var interruption: String?
+    private var interruptHandler: ((_ cancelled: Bool) -> Void)?
 
     public init() {}
 
@@ -31,29 +36,70 @@ public final class TransferProgress: @unchecked Sendable {
 
     /// Stops the transfer: the engine finishes no further files and interrupts the running one.
     public func cancel() {
-        let handler = lock.withLock { () -> (() -> Void)? in
+        let handler = lock.withLock { () -> ((Bool) -> Void)? in
             cancelled = true
-            return cancelHandler
+            lock.broadcast()
+            return interruptHandler
         }
-        handler?()
+        handler?(true)
     }
 
-    /// How to interrupt the work in flight (e.g. terminate an sftp process). Runs at once if already cancelled.
-    func onCancel(_ handler: (() -> Void)?) {
-        let runNow = lock.withLock { () -> Bool in
-            cancelHandler = handler
-            return cancelled && handler != nil
+    /// How to interrupt the work in flight (e.g. stop an sftp process), for a cancel (`true`) or a pause.
+    /// Runs at once if already cancelled or paused.
+    func onInterrupt(_ handler: ((_ cancelled: Bool) -> Void)?) {
+        let runNow = lock.withLock { () -> Bool? in
+            interruptHandler = handler
+            return handler == nil || !(cancelled || paused) ? nil : cancelled
         }
-        if runNow { handler?() }
+        if let runNow { handler?(runNow) }
     }
 
     func checkCancelled() throws {
         if isCancelled { throw TransferCancelled() }
     }
 
+    // MARK: - Pausing
+
+    public var isPaused: Bool { lock.withLock { paused } }
+
+    /// Holds the transfer: the running file is interrupted and continues from where it stopped after `resume()`.
+    public func pause() {
+        let handler = lock.withLock { () -> ((Bool) -> Void)? in
+            paused = true
+            return interruptHandler
+        }
+        handler?(false)
+    }
+
+    public func resume() {
+        lock.withLock {
+            paused = false
+            interruption = nil
+            lock.broadcast()
+        }
+    }
+
+    /// The engine pauses by itself, e.g. after losing the connection: nothing is lost, `resume()` continues.
+    func interrupt(_ reason: String) {
+        lock.withLock {
+            paused = true
+            interruption = reason
+        }
+    }
+
+    /// Blocks while paused; throws once cancelled. The engine calls it before every file.
+    func waitWhilePaused() throws {
+        let stop = lock.withLock { () -> Bool in
+            while paused && !cancelled { lock.wait() }
+            return cancelled
+        }
+        if stop { throw TransferCancelled() }
+    }
+
     public var snapshot: Snapshot {
         lock.withLock {
-            Snapshot(totalBytes: total, doneBytes: finished + min(currentBytes, currentSize), currentName: currentName)
+            Snapshot(totalBytes: total, doneBytes: finished + min(currentBytes, currentSize), currentName: currentName,
+                     isPaused: paused, interruption: interruption)
         }
     }
 
@@ -109,7 +155,7 @@ final class ProgressPoller: @unchecked Sendable {
             var tick = 0
             while stopSignal.wait(timeout: .now() + 0.5) == .timedOut {
                 tick += 1
-                guard let (target, size) = progress.currentFile(), size > 1_000_000 else { continue }
+                guard !progress.isPaused, let (target, size) = progress.currentFile(), size > 1_000_000 else { continue }
                 if target.isRemote {
                     guard tick % 2 == 0, let bytes = try? SFTP.size(of: target) else { continue }
                     progress.update(bytes, for: target)

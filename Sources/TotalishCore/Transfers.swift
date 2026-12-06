@@ -1,7 +1,7 @@
 import Foundation
 
 /// Copy/move between any two locations: local ↔ local, local ↔ remote and remote ↔ remote.
-/// Existing folders are merged, existing files are overwritten or skipped per `ConflictPolicy`.
+/// Existing folders are merged, existing files are handled per `ConflictPolicy`.
 /// Every source tree is listed once up front, which gives the byte total for `TransferProgress`;
 /// files are then copied one by one (batched per sftp session) so progress can follow along.
 /// All calls block (disk and network): run them off the main thread.
@@ -21,8 +21,8 @@ public enum Transfers {
     }
 
     /// Targets that already exist and would be overwritten (directories merge, so they are not conflicts by themselves).
-    public static func conflicts(in plan: Plan) throws -> [URL] {
-        var result: [URL] = []
+    public static func conflicts(in plan: Plan) throws -> [Conflict] {
+        var result: [Conflict] = []
         for (source, target) in plan {
             guard let sourceItem = try item(at: source) else { continue }
             try collectConflicts(sourceItem, target: target, into: &result)
@@ -30,20 +30,67 @@ public enum Transfers {
         return result
     }
 
-    private static func collectConflicts(_ source: FileItem, target: URL, into result: inout [URL]) throws {
+    private static func collectConflicts(_ source: FileItem, target: URL, into result: inout [Conflict]) throws {
         guard let existing = try item(at: target) else { return }
         if source.isDirectory && existing.isDirectory {
             for child in try liveChildren(of: source.url) {
                 try collectConflicts(child, target: target.child(child.name), into: &result)
             }
         } else {
-            result.append(target)
+            result.append(Conflict(source: source, existing: existing, target: target))
         }
     }
 
+    /// Collects a policy per conflicting target by asking for one conflict at a time; `remaining` is how
+    /// many come after it. An answer with `applyToAll` also settles those. Nil when `ask` returns nil (cancel).
+    public static func resolve(
+        _ conflicts: [Conflict],
+        ask: (Conflict, _ remaining: Int) -> (policy: ConflictPolicy, applyToAll: Bool)?
+    ) -> [URL: ConflictPolicy]? {
+        var choices: [URL: ConflictPolicy] = [:]
+        for (index, conflict) in conflicts.enumerated() {
+            guard let answer = ask(conflict, conflicts.count - index - 1) else { return nil }
+            guard answer.applyToAll else {
+                choices[conflict.target] = answer.policy
+                continue
+            }
+            for rest in conflicts[index...] { choices[rest.target] = answer.policy }
+            break
+        }
+        return choices
+    }
+
+    /// Whether `source` was modified after `existing`. Unknown dates count as not newer.
+    /// Remote listings show minutes, and only the day for files older than half a year, so a remote
+    /// side is compared no more precisely than that: a copy must not look newer than its original.
+    static func isNewer(_ source: FileItem, than existing: FileItem, now: Date = Date()) -> Bool {
+        guard let a = source.modified, let b = existing.modified else { return false }
+        let remote = [source, existing].filter(\.url.isRemote).compactMap(\.modified)
+        guard !remote.isEmpty else { return a > b }
+        let old = remote.contains { now.timeIntervalSince($0) >= 365 * 86_400 / 2 }
+        let unit: Calendar.Component = old ? .day : .minute
+        let calendar = Calendar.current
+        guard let start = calendar.dateInterval(of: unit, for: a)?.start,
+              let existingStart = calendar.dateInterval(of: unit, for: b)?.start else { return false }
+        return start > existingStart
+    }
+
+    /// A name for keeping both: "a.txt" becomes "a (2).txt", or the next number not in `taken`.
+    static func freeName(for name: String, isDirectory: Bool, taken: Set<String>) -> String {
+        let item = FileItem(url: URL(fileURLWithPath: name), name: name, isDirectory: isDirectory, isHidden: false,
+                            size: 0, modified: nil)
+        let suffix = item.fileExtension.isEmpty ? "" : "." + item.fileExtension
+        let lowercased = Set(taken.map { $0.lowercased() }) // most local volumes ignore case
+        var number = 2
+        while lowercased.contains("\(item.baseName) (\(number))\(suffix)".lowercased()) { number += 1 }
+        return "\(item.baseName) (\(number))\(suffix)"
+    }
+
     /// Executes a copy or move. Continues after per-item failures and returns them.
+    /// Existing files are handled per `choices` (keyed by target, see `conflicts(in:)`), any others per `policy`.
     @discardableResult
     public static func transfer(_ kind: TransferKind, plan: Plan, policy: ConflictPolicy,
+                                choices: [URL: ConflictPolicy] = [:],
                                 progress: TransferProgress = TransferProgress()) -> [TransferError] {
         var errors: [TransferError] = []
         if plan.count > 1, let dir = plan.first?.target.parentDirectory {
@@ -76,8 +123,7 @@ public enum Transfers {
         defer { poller.stop() }
         for job in jobs {
             do {
-                try progress.checkCancelled()
-                try transferItem(kind, job.tree.root, in: job.tree, to: job.target, policy: policy,
+                try transferItem(kind, job.tree.root, in: job.tree, to: job.target, policy: policy, choices: choices,
                                  weight: job.weight, progress: progress, errors: &errors)
             } catch is TransferCancelled {
                 removePartialFile(progress)
@@ -97,10 +143,11 @@ public enum Transfers {
     }
 
     private static func transferItem(_ kind: TransferKind, _ source: FileItem, in tree: Tree, to target: URL,
-                                     policy: ConflictPolicy, weight: Int64, progress: TransferProgress,
-                                     errors: inout [TransferError]) throws {
-        try progress.checkCancelled()
+                                     policy: ConflictPolicy, choices: [URL: ConflictPolicy], weight: Int64,
+                                     progress: TransferProgress, errors: inout [TransferError]) throws {
+        try progress.waitWhilePaused()
         let src = source.url
+        var target = target
         if src.isSameMachine(as: target) {
             if path(src) == path(target) { throw SFTPError(message: "Source and target are the same.") }
             if source.isDirectory && path(target).hasPrefix(path(src) + "/") {
@@ -114,7 +161,7 @@ public enum Transfers {
                 for child in tree.children(of: src) {
                     do {
                         try transferItem(kind, child, in: tree, to: target.child(child.name), policy: policy,
-                                         weight: weight, progress: progress, errors: &errors)
+                                         choices: choices, weight: weight, progress: progress, errors: &errors)
                     } catch let cancelled as TransferCancelled {
                         throw cancelled
                     } catch {
@@ -124,14 +171,23 @@ public enum Transfers {
                 if kind == .move, try liveChildren(of: src).isEmpty { try remove(src, isDirectory: true) }
                 return
             }
-            if policy == .skip {
+            switch choices[target] ?? policy {
+            case .skip:
                 progress.skip(tree.size(of: source) * weight)
                 return
+            case .overwriteIfNewer where !isNewer(source, than: existing):
+                progress.skip(tree.size(of: source) * weight)
+                return
+            case .rename:
+                let folder = target.parentDirectory ?? target
+                let taken = Set(try liveChildren(of: folder).map(\.name))
+                target = folder.child(freeName(for: target.lastPathComponent, isDirectory: source.isDirectory, taken: taken))
+            case .overwrite, .overwriteIfNewer:
+                if existing.isDirectory != source.isDirectory {
+                    throw SFTPError(message: "\(target.displayPath) exists and is a \(existing.isDirectory ? "folder" : "file").")
+                }
+                try remove(target, isDirectory: false)
             }
-            if existing.isDirectory != source.isDirectory {
-                throw SFTPError(message: "\(target.displayPath) exists and is a \(existing.isDirectory ? "folder" : "file").")
-            }
-            try remove(target, isDirectory: false)
         }
 
         if canRename(src, to: target, kind) {
@@ -151,7 +207,7 @@ public enum Transfers {
         case (false, false):
             for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
             for file in files {
-                try progress.checkCancelled()
+                try progress.waitWhilePaused()
                 progress.begin(file.to.lastPathComponent, target: file.to, size: file.size)
                 try copyLocalFile(file, progress: progress)
                 progress.finish()
@@ -186,7 +242,7 @@ public enum Transfers {
         defer { copyfile_state_free(state) }
         let callback: copyfile_callback_t = { what, stage, state, _, _, ctx in
             let context = Unmanaged<Context>.fromOpaque(ctx!).takeUnretainedValue()
-            if context.progress.isCancelled { return COPYFILE_QUIT }
+            if (try? context.progress.waitWhilePaused()) == nil { return COPYFILE_QUIT } // a pause holds the copy here
             if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS {
                 var copied: off_t = 0
                 copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied)
@@ -245,7 +301,7 @@ public enum Transfers {
     }
 
     static func localTree(_ dir: URL) throws -> [FileItem] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
         guard let walker = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: keys) else {
             throw SFTPError(message: "Cannot read \(dir.path)")
         }
@@ -253,7 +309,8 @@ public enum Transfers {
             guard let url = element as? URL, let v = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
             let isLink = v.isSymbolicLink ?? false
             return FileItem(url: url, name: url.lastPathComponent, isDirectory: (v.isDirectory ?? false) && !isLink,
-                            isHidden: false, size: Int64(v.fileSize ?? 0), modified: nil, isSymlink: isLink)
+                            isHidden: false, size: Int64(v.fileSize ?? 0), modified: v.contentModificationDate,
+                            isSymlink: isLink)
         }
     }
 
@@ -274,12 +331,13 @@ public enum Transfers {
 
     static func item(at url: URL) throws -> FileItem? {
         if url.isRemote { return try SFTP.item(at: url) }
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
         guard FileManager.default.fileExists(atPath: url.path) || (try? url.resourceValues(forKeys: keys).isSymbolicLink) == true,
               let v = try? url.resourceValues(forKeys: keys) else { return nil }
         let isLink = v.isSymbolicLink ?? false
         return FileItem(url: url, name: url.lastPathComponent, isDirectory: (v.isDirectory ?? false) && !isLink,
-                        isHidden: false, size: Int64(v.fileSize ?? 0), modified: nil, isSymlink: isLink)
+                        isHidden: false, size: Int64(v.fileSize ?? 0), modified: v.contentModificationDate,
+                        isSymlink: isLink)
     }
 
     static func isDirectory(_ url: URL) throws -> Bool {

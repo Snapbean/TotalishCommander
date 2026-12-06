@@ -35,22 +35,32 @@ enum Dialogs {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Returns the chosen policy, or nil when the user cancels.
-    static func askOverwrite(_ conflicts: [URL]) -> ConflictPolicy? {
+    /// Asks what to do with one existing file; `remaining` more conflicts follow, which "Apply to all"
+    /// settles the same way. Returns nil when the user cancels the whole operation.
+    static func askConflict(_ conflict: Conflict, remaining: Int) -> (policy: ConflictPolicy, applyToAll: Bool)? {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = conflicts.count == 1
-            ? "\"\(conflicts[0].lastPathComponent)\" already exists."
-            : "\(conflicts.count) files already exist."
-        let names = conflicts.prefix(8).map(\.lastPathComponent).joined(separator: "\n")
-        alert.informativeText = names + (conflicts.count > 8 ? "\n…" : "")
-        alert.addButton(withTitle: "Overwrite")
-        alert.addButton(withTitle: "Skip Existing")
+        alert.messageText = "\"\(conflict.target.lastPathComponent)\" already exists in "
+            + "\(conflict.target.parentDirectory?.displayPath ?? "/")."
+        alert.informativeText = "Existing: \(describe(conflict.existing))\nNew: \(describe(conflict.source))"
+        let policies: [(title: String, policy: ConflictPolicy)] = [
+            ("Overwrite", .overwrite), ("Overwrite if Newer", .overwriteIfNewer), ("Skip", .skip),
+            ("Rename (Keep Both)", .rename),
+        ]
+        for choice in policies { alert.addButton(withTitle: choice.title) }
         alert.addButton(withTitle: "Cancel")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: return .overwrite
-        case .alertSecondButtonReturn: return .skip
-        default: return nil
+        if remaining > 0 {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Apply to all (\(remaining) more)"
         }
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        guard policies.indices.contains(index) else { return nil }
+        return (policies[index].policy, alert.suppressionButton?.state == .on)
+    }
+
+    private static func describe(_ item: FileItem) -> String {
+        let size = item.isDirectory ? "folder" : ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file)
+        guard let modified = item.modified else { return size }
+        return "\(size), \(modified.formatted(date: .abbreviated, time: .shortened))"
     }
 }
