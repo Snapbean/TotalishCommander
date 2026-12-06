@@ -52,8 +52,9 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for each existing
 file you choose Overwrite, Overwrite if Newer (only when the source was modified later), Skip,
 Rename (keep both: the new file becomes `name (2).txt`) or Cancel, which cancels the whole operation.
-"Apply to all" answers the remaining files the same way. Files that only appear at the target after
-you answered are skipped.
+"Apply to all" answers the remaining files the same way. An answer goes for the file you saw: a file
+that only appears at the target afterwards, or that changed after you chose Overwrite, is skipped and
+listed when the transfer ends.
 
 Copies and moves form a queue: they run one at a time in the order you started them, each with its own
 progress bar, and you keep working meanwhile. A transfer started while another runs is shown as Queued.
@@ -127,9 +128,11 @@ and Windows (OpenSSH Server).
   Moving within one machine is a rename.
 - A paused remote transfer keeps the part of the file that already arrived and continues after it
   (`sftp`'s `reput` / `reget`). The same happens when the connection is lost mid-transfer: the progress
-  bar shows Interrupted, and Resume carries on once the machine is reachable again.
-  "Overwrite if Newer" compares to the minute with remote files, the precision of an SFTP listing
-  (to the day for files older than half a year).
+  bar shows Interrupted, and Resume carries on once the machine is reachable again. A file whose
+  source changed in the meantime is sent again from the start.
+- "Overwrite if Newer" compares to the minute with remote files, the precision of an SFTP listing,
+  and to the day where the listing shows no time (files older than half a year, or dated ahead of
+  this Mac's clock).
 - F7, ⇧F6, ⌃M (with its undo) and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.

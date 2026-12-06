@@ -16,7 +16,8 @@ public final class TransferQueue {
         /// What the job reports to, and what pauses and cancels its work.
         public let progress = TransferProgress()
         public fileprivate(set) var state = State.queued
-        fileprivate var started = false
+        /// Whether its work has begun. A job cancelled before that changed nothing.
+        public fileprivate(set) var started = false
         fileprivate let work: @Sendable (TransferProgress) -> [TransferError]
         fileprivate let completion: ([TransferError]) -> Void
 

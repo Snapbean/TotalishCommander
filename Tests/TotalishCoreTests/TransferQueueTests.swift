@@ -21,13 +21,17 @@ private func setModified(_ url: URL, _ date: Date) throws {
     #expect(conflicts.map(\.target.lastPathComponent).sorted() == ["a.txt", "b.txt", "d.txt", special, "x.tar.gz"].sorted())
     #expect(conflicts.allSatisfy { $0.existing.size == 3 && $0.existing.modified != nil && $0.source.modified != nil })
 
-    // d.txt gets no choice of its own, so the policy decides.
+    // d.txt gets no choice, as if it had turned up after the questions: it is left alone, and reported.
     let policies: [String: ConflictPolicy] = ["a.txt": .overwrite, "b.txt": .skip, special: .rename, "x.tar.gz": .rename]
-    var choices: [URL: ConflictPolicy] = [:]
-    for conflict in conflicts { choices[conflict.target] = policies[conflict.target.lastPathComponent] }
+    var choices: [URL: ConflictChoice] = [:]
+    for conflict in conflicts {
+        guard let policy = policies[conflict.target.lastPathComponent] else { continue }
+        choices[conflict.target] = ConflictChoice(policy: policy, existing: conflict.existing)
+    }
     let progress = TransferProgress()
-    let errors = Transfers.transfer(.copy, plan: plan, policy: .skip, choices: choices, progress: progress)
-    #expect(errors.isEmpty, "\(errors)")
+    let errors = Transfers.transfer(.copy, plan: plan, policy: .overwrite, choices: choices, progress: progress)
+    #expect(errors.map(\.source.lastPathComponent) == ["d.txt"], "\(errors)")
+    #expect(errors.first?.message.hasSuffix("right/d.txt already exists, skipped.") == true)
     #expect(s.read("right/a.txt") == "new a")
     #expect(s.read("right/b.txt") == "old")
     #expect(s.read("right/d.txt") == "old")
@@ -40,6 +44,26 @@ private func setModified(_ url: URL, _ date: Date) throws {
                                    policy: .rename)
     #expect(again.isEmpty, "\(again)")
     #expect(s.read("right/sp ace 'q' & co (3).txt") == "new s" && !s.exists("left/\(special)"))
+}
+
+@Test func overwriteAppliesOnlyToTheFileThatWasSeen() throws {
+    let s = try Sandbox()
+    let a = try s.file("left/a.txt", "new a"), b = try s.file("left/b.txt", "new b")
+    try s.file("right/a.txt", "old"); try s.file("right/b.txt", "old")
+    let plan = try Transfers.plan(sources: [a, b], destination: s.root.appendingPathComponent("right"))
+    let choices = try #require(Transfers.resolve(try Transfers.conflicts(in: plan)) { _, _ in (.overwrite, true) })
+    #expect(choices.count == 2)
+
+    // Something else (an earlier job in the queue, another app) replaces a.txt after the answer.
+    try s.file("right/a.txt", "someone else's")
+    let errors = Transfers.transfer(.copy, plan: plan, policy: .skip, choices: choices)
+    #expect(errors.map(\.source.lastPathComponent) == ["a.txt"], "\(errors)")
+    #expect(errors.first?.message.contains("changed after you chose to overwrite it") == true)
+    #expect(s.read("right/a.txt") == "someone else's" && s.read("right/b.txt") == "new b")
+
+    // With no existing files and empty choices nothing is reported.
+    #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [a], destination: try s.dir("empty")),
+                               policy: .skip, choices: [:]).isEmpty)
 }
 
 @Test func overwriteIfNewerComparesModificationDates() throws {
@@ -59,23 +83,41 @@ private func setModified(_ url: URL, _ date: Date) throws {
 @Test func newerIgnoresWhatRemoteListingsCannotShow() {
     let now = Date(timeIntervalSince1970: 1_700_000_000)
     let minute = Calendar.current.dateInterval(of: .minute, for: now)!.start
-    func item(_ url: URL, _ modified: Date?) -> FileItem {
-        FileItem(url: url, name: "f", isDirectory: false, isHidden: false, size: 1, modified: modified)
+    func item(_ url: URL, _ modified: Date?, dateOnly: Bool = false) -> FileItem {
+        FileItem(url: url, name: "f", isDirectory: false, isHidden: false, size: 1, modified: modified, isDateOnly: dateOnly)
     }
     let local = URL(fileURLWithPath: "/x/f"), remote = URL.remote(host: "h", path: "/x/f")
 
-    #expect(Transfers.isNewer(item(local, minute.addingTimeInterval(31)), than: item(local, minute.addingTimeInterval(30)), now: now))
-    #expect(!Transfers.isNewer(item(local, minute), than: item(local, minute), now: now))
-    #expect(!Transfers.isNewer(item(local, nil), than: item(local, minute), now: now))
-    #expect(!Transfers.isNewer(item(local, minute), than: item(remote, nil), now: now))
+    #expect(Transfers.isNewer(item(local, minute.addingTimeInterval(31)), than: item(local, minute.addingTimeInterval(30))))
+    #expect(!Transfers.isNewer(item(local, minute), than: item(local, minute)))
+    #expect(!Transfers.isNewer(item(local, nil), than: item(local, minute)))
+    #expect(!Transfers.isNewer(item(local, minute), than: item(remote, nil)))
     // The upload of a file saved at :30 is listed at :00; the file is not newer than its own copy.
-    #expect(!Transfers.isNewer(item(local, minute.addingTimeInterval(30)), than: item(remote, minute), now: now))
-    #expect(Transfers.isNewer(item(local, minute.addingTimeInterval(60)), than: item(remote, minute), now: now))
-    #expect(Transfers.isNewer(item(remote, minute.addingTimeInterval(60)), than: item(local, minute.addingTimeInterval(59)), now: now))
-    // Files older than half a year are listed with their day only.
-    let old = Calendar.current.startOfDay(for: now.addingTimeInterval(-300 * 86_400))
-    #expect(!Transfers.isNewer(item(local, old.addingTimeInterval(3600)), than: item(remote, old), now: now))
-    #expect(Transfers.isNewer(item(local, old.addingTimeInterval(86_400)), than: item(remote, old), now: now))
+    #expect(!Transfers.isNewer(item(local, minute.addingTimeInterval(30)), than: item(remote, minute)))
+    #expect(Transfers.isNewer(item(local, minute.addingTimeInterval(60)), than: item(remote, minute)))
+    #expect(Transfers.isNewer(item(remote, minute.addingTimeInterval(60)), than: item(local, minute.addingTimeInterval(59))))
+    // A listing without a time is compared by the day.
+    let day = Calendar.current.startOfDay(for: now)
+    #expect(!Transfers.isNewer(item(local, day.addingTimeInterval(3600)), than: item(remote, day, dateOnly: true)))
+    #expect(Transfers.isNewer(item(local, day.addingTimeInterval(86_400)), than: item(remote, day, dateOnly: true)))
+    #expect(Transfers.isNewer(item(remote, day, dateOnly: true), than: item(local, day.addingTimeInterval(-1))))
+}
+
+/// sftp lists a file dated after this Mac's clock (the server's clock is ahead) without its time, like an
+/// old file. Such a file, changed at 15:00, must not lose to a local one from 10:00 the same day.
+@Test func futureDatedListingIsNotOlderThanALocalFileOfTheSameDay() throws {
+    let now = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 14, minute: 59)))
+    let dir = URL.remote(host: "h", path: "/data")
+    let listed = SFTPListing.parse("""
+        -rw-r--r--    ? 1000     1000           10 Dec  6  2026 /data/ahead.txt
+        -rw-r--r--    ? 1000     1000           10 Dec  6 09:00 /data/morning.txt
+        """, in: dir, now: now)
+    #expect(listed.map(\.isDateOnly) == [true, false])
+    let ten = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 6, hour: 10)))
+    let local = FileItem(url: URL(fileURLWithPath: "/x/ahead.txt"), name: "ahead.txt", isDirectory: false,
+                         isHidden: false, size: 10, modified: ten)
+    #expect(!Transfers.isNewer(local, than: listed[0]))
+    #expect(Transfers.isNewer(local, than: listed[1]))
 }
 
 @Test func freeNamesKeepTheExtension() {
@@ -106,8 +148,9 @@ private func setModified(_ url: URL, _ date: Date) throws {
         return conflict.target.lastPathComponent == "a" ? (.overwrite, false) : (.rename, true)
     }
     #expect(asked == ["a:3", "b c:2"])
-    #expect(choices == [conflicts[0].target: .overwrite, conflicts[1].target: .rename,
-                        conflicts[2].target: .rename, conflicts[3].target: .rename])
+    #expect(choices?.mapValues(\.policy) == [conflicts[0].target: .overwrite, conflicts[1].target: .rename,
+                                             conflicts[2].target: .rename, conflicts[3].target: .rename])
+    #expect(choices?[conflicts[2].target]?.existing == conflicts[2].existing)
 
     // Cancel at any file cancels everything.
     #expect(Transfers.resolve(conflicts) { conflict, _ in conflict.target.lastPathComponent == "d" ? nil : (.skip, false) } == nil)
@@ -245,6 +288,7 @@ private final class Log: @unchecked Sendable {
 
     queue.cancel(b) // never started: gone at once
     #expect(queue.jobs.count == 2 && completed == ["b:0"])
+    #expect(!b.started && a.started)
     #expect(queue.cancelNewest()) // c
     #expect(queue.jobs.count == 1 && queue.jobs[0] === a && completed == ["b:0", "c:0"])
     #expect(c.progress.isCancelled && !a.progress.isCancelled)

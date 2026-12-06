@@ -26,7 +26,8 @@ public final class TransferProgress: @unchecked Sendable {
     private var cancelled = false
     private var paused = false
     private var interruption: String?
-    private var interruptHandler: ((_ cancelled: Bool) -> Void)?
+    private var interruptHandler: (() -> Void)?
+    private var interrupts = 0
 
     public init() {}
 
@@ -36,22 +37,32 @@ public final class TransferProgress: @unchecked Sendable {
 
     /// Stops the transfer: the engine finishes no further files and interrupts the running one.
     public func cancel() {
-        let handler = lock.withLock { () -> ((Bool) -> Void)? in
+        let handler = lock.withLock { () -> (() -> Void)? in
             cancelled = true
             lock.broadcast()
-            return interruptHandler
+            return takeHandler()
         }
-        handler?(true)
+        handler?()
     }
 
-    /// How to interrupt the work in flight (e.g. stop an sftp process), for a cancel (`true`) or a pause.
+    /// How to interrupt the work in flight (e.g. terminate an sftp process), for a cancel or a pause.
     /// Runs at once if already cancelled or paused.
-    func onInterrupt(_ handler: ((_ cancelled: Bool) -> Void)?) {
-        let runNow = lock.withLock { () -> Bool? in
+    func onInterrupt(_ handler: (() -> Void)?) {
+        let runNow = lock.withLock { () -> (() -> Void)? in
             interruptHandler = handler
-            return handler == nil || !(cancelled || paused) ? nil : cancelled
+            return cancelled || paused ? takeHandler() : nil
         }
-        if let runNow { handler?(runNow) }
+        runNow?()
+    }
+
+    /// How often work in flight was interrupted. Work that ran across a change of this number may be
+    /// incomplete whatever it reported.
+    var interruptCount: Int { lock.withLock { interrupts } }
+
+    /// Call with the lock held.
+    private func takeHandler() -> (() -> Void)? {
+        if interruptHandler != nil { interrupts += 1 }
+        return interruptHandler
     }
 
     func checkCancelled() throws {
@@ -64,11 +75,11 @@ public final class TransferProgress: @unchecked Sendable {
 
     /// Holds the transfer: the running file is interrupted and continues from where it stopped after `resume()`.
     public func pause() {
-        let handler = lock.withLock { () -> ((Bool) -> Void)? in
+        let handler = lock.withLock { () -> (() -> Void)? in
             paused = true
-            return interruptHandler
+            return takeHandler()
         }
-        handler?(false)
+        handler?()
     }
 
     public func resume() {

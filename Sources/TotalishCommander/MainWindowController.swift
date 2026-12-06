@@ -291,17 +291,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// Runs `plan` as a job in the transfer queue: it starts when the jobs before it are done or paused,
     /// and has its own progress row with Pause and Cancel. Existing files are handled per `choices`
-    /// (by target, see `Transfers.conflicts`); any that only turn up while the job runs are skipped.
-    func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictPolicy] = [:], title: String) {
+    /// (by target, see `Transfers.conflicts` and `Transfers.resolve`); any that only turn up while the
+    /// job waits or runs are skipped and reported.
+    func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictChoice] = [:], title: String) {
         let activity = beginActivity(title)
         var queued: TransferQueue.Job?
         let job = transfers.add({ progress in
             Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices, progress: progress)
         }, completion: { [weak self] errors in
-            guard let self else { return }
+            guard let self, let queued else { return }
             endActivity(activity)
-            if let queued { progressList.finish(queued) }
-            finish(errors)
+            progressList.finish(queued)
+            if queued.started { finish(errors) } // cancelled before it ran: nothing changed
         })
         queued = job
         progressList.add(title: title, job: job, queue: transfers)

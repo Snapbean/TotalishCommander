@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct SFTPError: LocalizedError, Sendable {
     public let message: String
@@ -30,16 +31,28 @@ public enum SFTP {
         ]
     }
 
+    /// Test seam, off unless a test turns it on (the app never does): `loopbackHost` is then served by a
+    /// local sftp-server process on this Mac instead of ssh, so tests can drive the real sftp client
+    /// without a network. Nothing listens anywhere; the server talks to sftp over a pipe.
+    static let loopbackEnabled = OSAllocatedUnfairLock(initialState: false)
+    static let loopbackHost = "sftp-loopback"
+
+    private static func connection(to host: String) -> [String] {
+        if host == loopbackHost, loopbackEnabled.withLock({ $0 }) { return ["-D", "/usr/libexec/sftp-server"] }
+        return sshOptions + [host]
+    }
+
     /// Runs sftp batch commands against `host` and returns stdout.
     /// `onCommand` is called as each command starts (sftp echoes "sftp> <command>" in batch mode).
     @discardableResult
-    /// Cancelling `progress` terminates the sftp process; pausing it interrupts the running command,
-    /// which lets sftp leave a clean partial file behind.
+    /// Cancelling or pausing `progress` terminates the sftp process, which stops the batch and leaves
+    /// the file in flight partly written. (An interrupt signal would not do: sftp then reports an
+    /// upload as done and goes on with the next command.)
     static func run(_ host: String, _ commands: [String], progress: TransferProgress? = nil,
                     onCommand: ((Int) -> Void)? = nil) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
-        process.arguments = ["-q", "-b", "-"] + sshOptions + [host]
+        process.arguments = ["-q", "-b", "-"] + connection(to: host)
         let input = Pipe(), output = Pipe()
         // stderr goes to a file so neither pipe can fill up and block the child while we read the other.
         let errorFile = FileManager.default.temporaryDirectory.appendingPathComponent("tc-sftp-\(UUID().uuidString).err")
@@ -51,7 +64,7 @@ public enum SFTP {
         process.standardOutput = output
         process.standardError = errors
         try process.run()
-        progress?.onInterrupt { cancelled in cancelled ? process.terminate() : process.interrupt() }
+        progress?.onInterrupt { process.terminate() }
         defer { progress?.onInterrupt(nil) }
         input.fileHandleForWriting.write(commands.joined(separator: "\n").data(using: .utf8)! + Data("\n".utf8))
         try? input.fileHandleForWriting.close()
@@ -196,20 +209,25 @@ public enum SFTP {
             try progress.waitWhilePaused()
             var resume = false
             if inFlight {
-                let file = files[next], partial = arrivedSize(of: file)
-                if file.size > 0, partial >= file.size {
-                    // It was stopped just after its last byte: sftp refuses to resume a complete file.
-                    progress.finish()
-                    inFlight = false
-                    next += 1
-                    if next == files.count { return }
-                } else {
-                    resume = partial > 0
+                // What was interrupted is judged by what is there, not by what sftp reported. Resuming
+                // appends to the partial file whatever it holds, so that is only safe while the source
+                // is still the file that was inventoried; otherwise the file starts over.
+                let file = files[next], arrived = arrivedSize(of: file)
+                if let arrived, arrived <= file.size, isUnchanged(file) {
+                    if arrived == file.size {
+                        progress.finish()
+                        inFlight = false
+                        next += 1
+                        if next == files.count { return }
+                    } else {
+                        resume = arrived > 0
+                    }
                 }
             }
             let first = next, begun = inFlight
             let lead = begun ? [] : setup
             let commands = lead + files[first...].enumerated().map { command($1, resume && $0 == 0) }
+            let interrupts = progress.interruptCount
             do {
                 try run(host, commands, progress: progress) { index in
                     let file = index - lead.count + first
@@ -219,25 +237,31 @@ public enum SFTP {
                     next = file
                     inFlight = true
                 }
-                break
+                // A run that was interrupted is not trusted even if sftp reported success: check again.
+                if progress.interruptCount == interrupts { break }
             } catch {
-                try progress.checkCancelled() // a terminated sftp reports a cancel, not an error
-                // Losing the connection mid-transfer is not an error either: wait to be resumed.
-                if inFlight, (error as? SFTPError)?.isConnectionFailure == true {
+                // Losing the connection mid-transfer is not an error: wait to be resumed.
+                if inFlight, !progress.isCancelled, (error as? SFTPError)?.isConnectionFailure == true {
                     progress.interrupt(error.localizedDescription)
                 }
-                guard progress.isPaused else { throw error }
+                guard progress.isCancelled || progress.isPaused || progress.interruptCount != interrupts else { throw error }
             }
+            try progress.checkCancelled() // a terminated sftp reports a cancel, not an error
         }
         if inFlight { progress.finish() }
     }
 
-    /// How much of `file` is at its target already (0 when nothing is, or when that cannot be told).
-    private static func arrivedSize(of file: FileCopy) -> Int64 {
-        let bytes = file.to.isRemote
+    /// How much of `file` is at its target already; nil when nothing is, or when that cannot be told.
+    private static func arrivedSize(of file: FileCopy) -> Int64? {
+        file.to.isRemote
             ? (try? SFTP.size(of: file.to)) ?? nil
             : (try? FileManager.default.attributesOfItem(atPath: file.to.path))?[.size] as? Int64
-        return bytes ?? 0
+    }
+
+    /// Whether the source of `file` still has the size and date it was inventoried with.
+    private static func isUnchanged(_ file: FileCopy) -> Bool {
+        guard let source = (try? Transfers.item(at: file.from)) ?? nil else { return false }
+        return source.size == file.size && source.modified == file.modified
     }
 
     /// Servers with OpenSSH's posix-rename replace an existing `target` silently. `replacing: false` asks for
@@ -301,7 +325,8 @@ public enum SFTPListing {
             isHidden: name.hasPrefix("."),
             size: Int64(m.2) ?? 0,
             modified: date(month: String(m.3), day: String(m.4), timeOrYear: String(m.5), now: now),
-            isSymlink: isLink)
+            isSymlink: isLink,
+            isDateOnly: !m.5.contains(":"))
     }
 
     private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

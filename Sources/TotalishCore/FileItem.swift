@@ -11,9 +11,13 @@ public struct FileItem: Equatable, Sendable {
     public let isParentLink: Bool
     /// Remote symlinks: SFTP listings don't say whether the target is a directory.
     public let isSymlink: Bool
+    /// `modified` is known to the day only: SFTP listings show no time for files older than half a year
+    /// or dated after this Mac's clock.
+    public let isDateOnly: Bool
 
     public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?,
-                isParentLink: Bool = false, isSymlink: Bool = false) {
+                isParentLink: Bool = false, isSymlink: Bool = false, isDateOnly: Bool = false) {
+        self.isDateOnly = isDateOnly
         self.url = url
         self.name = name
         self.isDirectory = isDirectory

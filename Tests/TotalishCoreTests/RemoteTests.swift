@@ -169,8 +169,9 @@ func remoteRoundTrip() throws {
 }
 
 /// Pausing and resuming remote transfers, against a real machine. Opt-in like `remoteRoundTrip`
-/// (same environment variables). The bytes that arrived before the pause are changed on the sending
-/// side (upload) or in the partial file (download): if they still read as before afterwards, they were not sent again.
+/// (same environment variables). The upload must arrive intact; of the download, the beginning of the
+/// partial file is marked during the pause: if the mark is still there afterwards, it was not fetched again.
+/// (`LoopbackTransferTests` shows the same for uploads, where the partial file is within reach.)
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"] != nil))
 func remoteTransferResumesWithoutResendingCompletedData() throws {
     let host = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"]!
@@ -190,7 +191,6 @@ func remoteTransferResumesWithoutResendingCompletedData() throws {
         try out.write(contentsOf: block)
     }
     try out.close()
-    let head = try #require(try FileHandle(forReadingFrom: big).read(upToCount: 16))
 
     /// Runs `plan`, pauses it once more than 5 MB are at the target, calls `whilePaused`, resumes and waits for the end.
     func transferWithPause(_ plan: Transfers.Plan, partialSize: @escaping () -> Int64,
@@ -224,31 +224,27 @@ func remoteTransferResumesWithoutResendingCompletedData() throws {
         return progress
     }
 
-    func overwrite(_ url: URL, at offset: UInt64, with byte: UInt8) throws {
-        let handle = try FileHandle(forUpdating: url)
-        try handle.seek(toOffset: offset)
-        try handle.write(contentsOf: Data(repeating: byte, count: 16))
-        try handle.close()
-    }
-
-    // Upload, paused midway. The local file's first bytes change during the pause; the server keeps the old ones.
+    // Upload, paused midway.
     let remoteBig = remoteRoot.child(big.lastPathComponent)
     _ = try transferWithPause(try Transfers.plan(sources: [big], destination: remoteRoot),
                               partialSize: { ((try? SFTP.size(of: remoteBig)) ?? nil) ?? 0 },
-                              whilePaused: { try overwrite(big, at: 0, with: 0xEE) })
+                              whilePaused: {})
 
-    // Download, paused midway. Bytes 16..<32 of the partial file change during the pause and stay changed.
+    // Download, paused midway. The first bytes of the partial file are marked during the pause and stay marked.
     let down = try s.dir("down").appendingPathComponent(big.lastPathComponent)
     _ = try transferWithPause(try Transfers.plan(sources: [remoteBig], destination: down.deletingLastPathComponent()),
                               partialSize: { ((try? FileManager.default.attributesOfItem(atPath: down.path))?[.size] as? Int64) ?? 0 },
-                              whilePaused: { try overwrite(down, at: 16, with: 0xDD) })
+                              whilePaused: {
+                                  let handle = try FileHandle(forUpdating: down)
+                                  try handle.write(contentsOf: Data(repeating: 0xDD, count: 16))
+                                  try handle.close()
+                              })
 
     let sent = try Data(contentsOf: big, options: .alwaysMapped)
     let received = try Data(contentsOf: down, options: .alwaysMapped)
     #expect(received.count == Int(size))
-    #expect(received.prefix(16) == head) // from before the upload's pause: not sent again
-    #expect(received.prefix(32).suffix(16) == Data(repeating: 0xDD, count: 16)) // not downloaded again
-    #expect(received.dropFirst(32) == sent.dropFirst(32)) // everything after the pauses arrived intact
+    #expect(received.prefix(16) == Data(repeating: 0xDD, count: 16)) // not downloaded again
+    #expect(received.dropFirst(16) == sent.dropFirst(16)) // both ways, everything after the pauses arrived intact
 }
 
 @Test func parsesBatchedListingsOfSeveralFolders() {

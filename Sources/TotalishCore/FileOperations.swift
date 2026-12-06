@@ -22,6 +22,18 @@ public struct Conflict: Sendable {
     public let target: URL
 }
 
+/// What was decided for a conflict, and about which existing file: an answer must not be applied to a
+/// different file that has since taken its place.
+public struct ConflictChoice: Sendable, Equatable {
+    public let policy: ConflictPolicy
+    public let existing: FileItem
+
+    public init(policy: ConflictPolicy, existing: FileItem) {
+        self.policy = policy
+        self.existing = existing
+    }
+}
+
 public struct TransferError: Error, CustomStringConvertible {
     public let source: URL
     public let message: String
@@ -33,11 +45,13 @@ public struct TransferError: Error, CustomStringConvertible {
     }
 }
 
-/// A single file to copy, with its size for progress reporting.
+/// A single file to copy, with its size for progress reporting. Size and date are those of the
+/// inventory: a source that no longer matches them has changed and can't be resumed.
 struct FileCopy {
     let from: URL
     let to: URL
     let size: Int64
+    let modified: Date?
 }
 
 public enum FileOperations {
