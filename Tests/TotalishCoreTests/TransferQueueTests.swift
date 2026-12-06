@@ -61,6 +61,14 @@ private func setModified(_ url: URL, _ date: Date) throws {
     #expect(errors.first?.message.contains("changed after you chose to overwrite it") == true)
     #expect(s.read("right/a.txt") == "someone else's" && s.read("right/b.txt") == "new b")
 
+    // "Overwrite if Newer" is an answer about the file that was shown, too.
+    let newer = try #require(Transfers.resolve(try Transfers.conflicts(in: plan)) { _, _ in (.overwriteIfNewer, true) })
+    try setModified(a, Date().addingTimeInterval(3600)); try setModified(b, Date().addingTimeInterval(3600))
+    try s.file("right/b.txt", "replaced since")
+    let later = Transfers.transfer(.copy, plan: plan, policy: .skip, choices: newer)
+    #expect(later.map(\.source.lastPathComponent) == ["b.txt"], "\(later)")
+    #expect(s.read("right/a.txt") == "new a" && s.read("right/b.txt") == "replaced since")
+
     // With no existing files and empty choices nothing is reported.
     #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [a], destination: try s.dir("empty")),
                                policy: .skip, choices: [:]).isEmpty)
@@ -118,6 +126,24 @@ private func setModified(_ url: URL, _ date: Date) throws {
                          isHidden: false, size: 10, modified: ten)
     #expect(!Transfers.isNewer(local, than: listed[0]))
     #expect(Transfers.isNewer(local, than: listed[1]))
+}
+
+@Test func onlyRemoteFilesOldEnoughToShowAChangeAreResumed() {
+    let listed = Date(timeIntervalSince1970: 1_700_000_000)
+    func item(_ url: URL, _ modified: Date?, dateOnly: Bool = false) -> FileItem {
+        FileItem(url: url, name: "f", isDirectory: false, isHidden: false, size: 1, modified: modified, isDateOnly: dateOnly)
+    }
+    let local = URL(fileURLWithPath: "/x/f"), remote = URL.remote(host: "h", path: "/x/f")
+    let today = Calendar.current.startOfDay(for: listed)
+
+    #expect(Transfers.changesShow(in: item(local, listed), listed: listed)) // local dates are exact
+    #expect(Transfers.changesShow(in: item(remote, listed.addingTimeInterval(-121)), listed: listed))
+    #expect(!Transfers.changesShow(in: item(remote, listed.addingTimeInterval(-119)), listed: listed))
+    #expect(!Transfers.changesShow(in: item(remote, listed.addingTimeInterval(600)), listed: listed)) // server clock ahead
+    #expect(!Transfers.changesShow(in: item(remote, nil), listed: listed))
+    #expect(Transfers.changesShow(in: item(remote, today.addingTimeInterval(-86_400), dateOnly: true), listed: listed))
+    #expect(!Transfers.changesShow(in: item(remote, today, dateOnly: true), listed: listed))
+    #expect(!Transfers.changesShow(in: item(remote, today.addingTimeInterval(86_400), dateOnly: true), listed: listed))
 }
 
 @Test func freeNamesKeepTheExtension() {

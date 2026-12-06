@@ -62,6 +62,10 @@ Pause holds a transfer, also a queued one, and lets the next one start; a paused
 continues where it stopped as soon as nothing else is running. Cancel removes a transfer; the file it was
 writing is removed, finished files stay.
 
+Files you change while a transfer is paused or queued are not lost: a local file that changed while it
+was being copied is not kept at the target but reported, and a move deletes only the files that are still
+as they were copied; the others stay in the source and are listed when the transfer ends.
+
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
 several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces
 at its start and end are ignored. Marking
@@ -129,7 +133,8 @@ and Windows (OpenSSH Server).
 - A paused remote transfer keeps the part of the file that already arrived and continues after it
   (`sftp`'s `reput` / `reget`). The same happens when the connection is lost mid-transfer: the progress
   bar shows Interrupted, and Resume carries on once the machine is reachable again. A file whose
-  source changed in the meantime is sent again from the start.
+  source changed in the meantime is sent again from the start; so is a remote file that was modified
+  within about two minutes of the transfer's start, because an SFTP listing could not show a further change.
 - "Overwrite if Newer" compares to the minute with remote files, the precision of an SFTP listing,
   and to the day where the listing shows no time (files older than half a year, or dated ahead of
   this Mac's clock).

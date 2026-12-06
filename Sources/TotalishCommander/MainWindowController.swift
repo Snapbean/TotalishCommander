@@ -379,7 +379,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// ⌘.: cancel the most recently started copy/move.
     @objc func cancelTransfer(_ sender: Any?) {
-        if !transfers.cancelNewest() && !cancelCommand() { NSSound.beep() }
+        if transfers.cancelNewest() { return }
+        // A cancelled transfer that is still winding down keeps ⌘. to itself: other work is only
+        // cancelled when there are no transfers at all.
+        if !transfers.jobs.isEmpty || !cancelCommand() { NSSound.beep() }
     }
 
     @objc func markAll(_ sender: Any?) { active.markAll() }

@@ -189,7 +189,8 @@ public enum Transfers {
                 if let choice = choices[target] {
                     decided = choice.policy
                     let seen = choice.existing
-                    if decided == .overwrite, seen.size != existing.size || seen.modified != existing.modified
+                    if decided == .overwrite || decided == .overwriteIfNewer,
+                       seen.size != existing.size || seen.modified != existing.modified
                         || seen.isDirectory != existing.isDirectory {
                         problem = "changed after you chose to overwrite it"
                     }
@@ -227,21 +228,38 @@ public enum Transfers {
             return
         }
         try copyFresh(source, in: tree, to: target, progress: progress)
-        if kind == .move { try removeCopied(source, in: tree) }
+        if kind == .move { try removeCopied(source, in: tree, errors: &errors) }
     }
 
     /// After a move's copy: removes what was copied, which is the inventory, not whatever is in the
-    /// source now. A folder that got new content meanwhile (e.g. during a pause) stays, with that content.
-    private static func removeCopied(_ source: FileItem, in tree: Tree) throws {
-        guard source.isDirectory else { return try remove(source.url, isDirectory: false) }
+    /// source now. A file that changed since (e.g. edited during a pause, after it was copied) is kept
+    /// and reported; a folder that still has content stays, with that content.
+    private static func removeCopied(_ source: FileItem, in tree: Tree, errors: inout [TransferError]) throws {
         let (dirs, files) = tree.layout(source, at: source.url)
+        // One fresh look at the source.
+        var current: [String: FileItem] = [:]
+        if source.url.isRemote, source.isDirectory {
+            for item in try SFTP.listTree(source.url) { current[path(item.url)] = item }
+        } else {
+            for file in files { current[path(file.from)] = try item(at: file.from) }
+        }
+        var copied: [URL] = []
+        for file in files {
+            guard let now = current[path(file.from)] else { continue } // gone already
+            if file.isSource(now) {
+                copied.append(file.from)
+            } else {
+                errors.append(TransferError(source: file.from, message: "Changed during the move, kept."))
+            }
+        }
         let deepestFirst = dirs.reversed()
         if source.url.isRemote {
             // "-": a folder that isn't empty stays.
-            try SFTP.run(source.url.host!, files.map { "rm \(SFTP.quote($0.from.remotePath))" }
-                             + deepestFirst.map { "-rmdir \(SFTP.quote($0.remotePath))" })
+            let commands = copied.map { "rm \(SFTP.quote($0.remotePath))" }
+                + deepestFirst.map { "-rmdir \(SFTP.quote($0.remotePath))" }
+            if !commands.isEmpty { try SFTP.run(source.url.host!, commands) }
         } else {
-            for file in files { try FileManager.default.removeItem(at: file.from) }
+            for file in copied { try FileManager.default.removeItem(at: file) }
             for dir in deepestFirst { rmdir(dir.path) } // fails, as it should, when not empty
         }
     }
@@ -257,6 +275,12 @@ public enum Transfers {
                 try progress.waitWhilePaused()
                 progress.begin(file.to.lastPathComponent, target: file.to, size: file.size)
                 try copyLocalFile(file, progress: progress)
+                // A copy held by a pause reads on from the file it had opened. If the source was replaced
+                // or edited meanwhile, the copy is neither the old nor the new version: don't keep it.
+                guard file.isSource(try item(at: file.from)) else {
+                    try? fm.removeItem(at: file.to)
+                    throw SFTPError(message: "\(file.from.lastPathComponent) changed while being copied.")
+                }
                 progress.finish()
             }
         case (false, true):
@@ -321,6 +345,8 @@ public enum Transfers {
     struct Tree {
         let root: FileItem
         private let byParent: [String: [FileItem]]
+        /// When the inventory was taken.
+        private let listed = Date()
 
         init(root: FileItem) throws {
             self.root = root
@@ -344,7 +370,8 @@ public enum Transfers {
         /// Folders to create (parents first) and files to copy when `item` is copied to `target`.
         func layout(_ item: FileItem, at target: URL) -> (dirs: [URL], files: [FileCopy]) {
             guard item.isDirectory else {
-                return ([], [FileCopy(from: item.url, to: target, size: item.size, modified: item.modified)])
+                return ([], [FileCopy(from: item.url, to: target, size: item.size, modified: item.modified,
+                                      resumable: Transfers.changesShow(in: item, listed: listed))])
             }
             var dirs = [target], files: [FileCopy] = []
             for child in children(of: item.url) {
@@ -354,6 +381,17 @@ public enum Transfers {
             }
             return (dirs, files)
         }
+    }
+
+    /// Whether a later change of `item` is sure to show in its date. Local dates are exact. A remote
+    /// listing shows minutes, so a file modified within about two minutes of the inventory (or after
+    /// it, by the server's clock) may be written again without its listed date moving; one listed
+    /// without a time must be from before today.
+    static func changesShow(in item: FileItem, listed: Date) -> Bool {
+        guard item.url.isRemote else { return true }
+        guard let modified = item.modified else { return false }
+        if item.isDateOnly { return modified < Calendar.current.startOfDay(for: listed) }
+        return modified < listed.addingTimeInterval(-120)
     }
 
     static func localTree(_ dir: URL) throws -> [FileItem] {
@@ -408,9 +446,16 @@ public enum Transfers {
         return items.filter { !$0.isParentLink }
     }
 
+    /// Renames onto a free name; an existing target the user chose to overwrite has been removed before.
+    /// So nothing is replaced here, also not a file that turned up at the target a moment ago. (A change
+    /// of case only is the one exception: the plain SFTP rename takes the old name for an existing target.)
     private static func rename(_ source: URL, to target: URL) throws {
-        if source.isRemote { try SFTP.rename(source, to: target) }
-        else { try FileManager.default.moveItem(at: source, to: target) }
+        if source.isRemote {
+            let caseOnly = source.remotePath.lowercased() == target.remotePath.lowercased()
+            try SFTP.rename(source, to: target, replacing: caseOnly)
+        } else {
+            try FileManager.default.moveItem(at: source, to: target)
+        }
     }
 
     /// Permanent delete (used for overwrite and after a cross-machine move).

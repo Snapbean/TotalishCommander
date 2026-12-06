@@ -52,6 +52,16 @@ struct FileCopy {
     let to: URL
     let size: Int64
     let modified: Date?
+    /// Whether a change of the source during a pause would show in its date. A remote listing has
+    /// minutes or days only, so a file modified around the time of the inventory can change again
+    /// unnoticed: such a file is never resumed, it starts over.
+    var resumable = true
+
+    /// Whether `item`, a fresh look at the source, is still the file that was inventoried.
+    func isSource(_ item: FileItem?) -> Bool {
+        guard let item else { return false }
+        return item.size == size && item.modified == modified
+    }
 }
 
 public enum FileOperations {

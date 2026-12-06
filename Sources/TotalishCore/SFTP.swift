@@ -213,7 +213,8 @@ public enum SFTP {
                 // appends to the partial file whatever it holds, so that is only safe while the source
                 // is still the file that was inventoried; otherwise the file starts over.
                 let file = files[next], arrived = arrivedSize(of: file)
-                if let arrived, arrived <= file.size, isUnchanged(file) {
+                if let arrived, arrived <= file.size, file.resumable,
+                   file.isSource((try? Transfers.item(at: file.from)) ?? nil) {
                     if arrived == file.size {
                         progress.finish()
                         inFlight = false
@@ -256,12 +257,6 @@ public enum SFTP {
         file.to.isRemote
             ? (try? SFTP.size(of: file.to)) ?? nil
             : (try? FileManager.default.attributesOfItem(atPath: file.to.path))?[.size] as? Int64
-    }
-
-    /// Whether the source of `file` still has the size and date it was inventoried with.
-    private static func isUnchanged(_ file: FileCopy) -> Bool {
-        guard let source = (try? Transfers.item(at: file.from)) ?? nil else { return false }
-        return source.size == file.size && source.modified == file.modified
     }
 
     /// Servers with OpenSSH's posix-rename replace an existing `target` silently. `replacing: false` asks for

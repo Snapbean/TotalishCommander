@@ -5,12 +5,21 @@ import Testing
 /// Pause, resume and cancel with the real sftp client, against a local sftp-server process instead of
 /// ssh (`SFTP.loopbackEnabled`): "remote" paths are folders of the sandbox. One at a time: the tests
 /// move a few hundred megabytes each and depend on catching a transfer mid-file.
-@Suite(.serialized) struct LoopbackTransferTests {
+@Suite(.serialized) final class LoopbackTransferTests {
     private static let megabyte = 1_048_576
     private static let size = Int64(256 * megabyte)
 
+    // The seam is on for the length of each test of this suite only.
     init() {
         SFTP.loopbackEnabled.withLock { $0 = true }
+    }
+
+    deinit {
+        SFTP.loopbackEnabled.withLock { $0 = false }
+    }
+
+    private func setModified(_ url: URL, _ date: Date) throws {
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
     }
 
     private func remote(_ url: URL) -> URL { .remote(host: SFTP.loopbackHost, path: url.path) }
@@ -52,7 +61,9 @@ import Testing
         private let finished = DispatchSemaphore(value: 0)
         private(set) var errors: [TransferError] = []
 
-        init(_ kind: TransferKind, _ plan: Transfers.Plan) {
+        /// `paused`: the transfer takes its inventory and then waits, before the first file.
+        init(_ kind: TransferKind, _ plan: Transfers.Plan, paused: Bool = false) {
+            if paused { progress.pause() }
             DispatchQueue.global().async { [self] in
                 errors = Transfers.transfer(kind, plan: plan, policy: .skip, progress: progress)
                 finished.signal()
@@ -110,6 +121,8 @@ import Testing
         let s = try Sandbox()
         let source = s.root.appendingPathComponent("src/big.bin")
         try writeBigFile(source)
+        // Not modified just now: a remote file that fresh is not resumed (see the next test).
+        try setModified(source, Date().addingTimeInterval(-3600))
         let target = try s.dir("dst").appendingPathComponent("big.bin")
         let run = Run(.copy, try Transfers.plan(sources: [remote(source)], destination: target.deletingLastPathComponent()))
         _ = pauseMidFile(run, partial: target)
@@ -119,6 +132,79 @@ import Testing
         #expect(try head(target) == Data(repeating: 0xDD, count: 16))
         #expect(try sameContent(source, target, after: 16))
         #expect(run.progress.snapshot.doneBytes == Self.size)
+    }
+
+    /// A remote listing shows minutes: a remote source rewritten during the pause, with the same size and
+    /// within the same listed minute, looks unchanged. Having been modified around the time of the
+    /// inventory, it is not resumed but fetched again, so the target is the new version, not a mix.
+    @Test func freshRemoteSourceRewrittenWithinTheSameMinuteIsFetchedAgain() throws {
+        let s = try Sandbox()
+        let source = s.root.appendingPathComponent("src/big.bin")
+        try writeBigFile(source)
+        let listedDate = try #require(try Transfers.item(at: source)?.modified)
+        let target = try s.dir("dst").appendingPathComponent("big.bin")
+        let run = Run(.move, try Transfers.plan(sources: [remote(source)], destination: target.deletingLastPathComponent()))
+        _ = pauseMidFile(run, partial: target)
+        try writeBigFile(source, seed: 1)
+        try setModified(source, listedDate) // as far as a listing can tell, nothing happened
+        let reference = s.root.appendingPathComponent("reference.bin")
+        try FileManager.default.copyItem(at: source, to: reference)
+        run.progress.resume()
+        #expect(run.wait().isEmpty, "\(run.errors)")
+        #expect(try sameContent(reference, target))
+        #expect(!s.exists("src/big.bin"))
+    }
+
+    /// A move deletes a source file only if it is still the file that was copied: one edited after its
+    /// copy (here during a pause later in the job) stays, and is reported.
+    @Test func sourceEditedAfterItWasCopiedSurvivesTheMove() throws {
+        let s = try Sandbox()
+        let source = try s.dir("src/folder")
+        try s.file("src/folder/a.txt", "A"); try s.file("src/folder/z.txt", "Z")
+        try writeBigFile(source.appendingPathComponent("big.bin"))
+        let target = try s.dir("dst")
+        let run = Run(.move, try Transfers.plan(sources: [source], destination: remote(target)))
+        _ = pauseMidFile(run, partial: target.appendingPathComponent("folder/big.bin"))
+        #expect(s.read("dst/folder/a.txt") == "A")
+        try s.file("src/folder/a.txt", "A, edited later")
+        run.progress.resume()
+        let errors = run.wait()
+        #expect(errors.map(\.description) == ["a.txt: Changed during the move, kept."], "\(errors)")
+        #expect(s.read("src/folder/a.txt") == "A, edited later")
+        #expect(!s.exists("src/folder/big.bin") && !s.exists("src/folder/z.txt"))
+        #expect(s.read("dst/folder/z.txt") == "Z")
+
+        // The same from a remote source, where one listing of the tree tells what changed.
+        try s.file("back/folder/keep.txt", "old"); try s.file("back/folder/sub/go.txt", "go")
+        try setModified(s.root.appendingPathComponent("back/folder/keep.txt"), Date().addingTimeInterval(-7200))
+        try setModified(s.root.appendingPathComponent("back/folder/sub/go.txt"), Date().addingTimeInterval(-7200))
+        let back = Run(.move, try Transfers.plan(sources: [remote(s.root.appendingPathComponent("back/folder"))],
+                                                destination: try s.dir("home")), paused: true)
+        Thread.sleep(forTimeInterval: 0.5) // long enough for the inventory
+        try s.file("back/folder/keep.txt", "new, longer")
+        back.progress.resume()
+        let backErrors = back.wait()
+        // keep.txt is no longer the file of the inventory: whatever was copied of it, the source stays.
+        #expect(backErrors.map(\.description) == ["keep.txt: Changed during the move, kept."], "\(backErrors)")
+        #expect(s.read("back/folder/keep.txt") == "new, longer")
+        #expect(!s.exists("back/folder/sub/go.txt") && !s.exists("back/folder/sub") && s.read("home/folder/sub/go.txt") == "go")
+    }
+
+    /// Moving within one remote machine is a rename that replaces nothing; an overwrite the user chose
+    /// removes the target first. Renaming to another case of the same name still works.
+    @Test func remoteMoveOnOneMachineRenames() throws {
+        let s = try Sandbox()
+        let a = try s.file("r/a.txt", "new"); try s.file("r/there/a.txt", "old")
+        let there = s.root.appendingPathComponent("r/there")
+        var errors = Transfers.transfer(.move, plan: try Transfers.plan(sources: [remote(a)], destination: remote(there)),
+                                        policy: .overwrite)
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(s.read("r/there/a.txt") == "new" && !s.exists("r/a.txt"))
+
+        let renamed = remote(there.appendingPathComponent("A.TXT"))
+        errors = Transfers.transfer(.move, plan: [(remote(there.appendingPathComponent("a.txt")), renamed)], policy: .skip)
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: there.path) == ["A.TXT"])
     }
 
     /// A move of a folder, paused in its big file: nothing after that file is sent while paused, the
@@ -208,5 +294,25 @@ import Testing
         #expect(run.wait().isEmpty, "\(run.errors)")
         #expect(try sameContent(source, target))
         #expect(run.progress.snapshot.doneBytes == Self.size)
+    }
+
+    /// A copy held by a pause reads on from the file it opened. If the source is replaced meanwhile (as
+    /// editors do when saving), the result would be the old version: it is discarded and reported instead.
+    @Test func localCopyOfASourceReplacedDuringThePauseIsDiscarded() throws {
+        Transfers.cloningEnabled.withLock { $0 = false }
+        defer { Transfers.cloningEnabled.withLock { $0 = true } }
+        let s = try Sandbox()
+        let source = s.root.appendingPathComponent("src/big.bin")
+        try writeBigFile(source)
+        let target = try s.dir("dst").appendingPathComponent("big.bin")
+        let run = Run(.copy, try Transfers.plan(sources: [source], destination: target.deletingLastPathComponent()))
+        _ = pauseMidFile(run, partial: target)
+        let replacement = try s.file("src/replacement.tmp", "the new version")
+        _ = try FileManager.default.replaceItemAt(source, withItemAt: replacement)
+        run.progress.resume()
+        let errors = run.wait()
+        #expect(errors.count == 1 && errors.first?.message.contains("changed while being copied") == true, "\(errors)")
+        #expect(!s.exists("dst/big.bin"))
+        #expect(s.read("src/big.bin") == "the new version")
     }
 }
