@@ -18,6 +18,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private var remoteEdits: [URL: RemoteEdit] = [:]
     private var syncingEdits: Set<URL> = []
     private var editWatcher: Timer?
+    /// Visited folders, ranked for Go to Folder. Kept in a plain-text file the user may edit,
+    /// so it is re-read before every use and written back after every change.
+    private var history = VisitHistory()
+    private let historyFile = URL.applicationSupportDirectory
+        .appendingPathComponent("TotalishCommander/visited-folders.txt")
 
     private enum Keys {
         static let left = "leftPath", right = "rightPath", hidden = "showHidden"
@@ -131,6 +136,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     func panelDidChangeDirectory(_ panel: PanelController) {
         let dir = panel.directory
+        loadHistory()
+        history.add(dir.displayPath)
+        saveHistory()
         if dir.isRemote {
             lastRemoteDirectory[dir.host!] = dir
         } else {
@@ -166,20 +174,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         for panel in [left, right] where !panel.directory.isRemote { panel.reload() }
     }
 
-    // MARK: - Locations (⌥F1 / ⌥F2)
+    // MARK: - Go to (⌥F1 / ⌥F2 / ⌘⇧G)
 
     @objc func chooseLeftLocation(_ sender: Any?) { chooseLocation(for: left) }
     @objc func chooseRightLocation(_ sender: Any?) { chooseLocation(for: right) }
+    @objc func goToFolder(_ sender: Any?) { chooseLocation(for: active) }
 
+    /// One picker for everything a panel can go to: This Mac, volumes and Tailscale machines,
+    /// visited folders, and a typed path.
     private func chooseLocation(for panel: PanelController) {
         guard let window else { return }
         let side = panel === left ? "Left" : "Right"
-        LocationPicker.show(on: window, title: "\(side) panel: go to", locations: locations()) { [weak self] choice in
+        let places = locations() // asks Tailscale, so only once per picker
+        loadHistory()
+        let rows = { [weak self] (query: String) in self?.goToRows(for: query, in: panel, places: places) ?? [] }
+        LocationPicker.show(on: window, title: "\(side) panel: go to",
+                            placeholder: "Filter, or type a path or host:/path",
+                            locations: rows(""), results: rows) { [weak self] choice in
             guard let self, let target = choice.target else { return }
             window.makeFirstResponder(panel.table)
             switch target {
             case .local(let url):
                 panel.navigate(to: url)
+            case .path(let input):
+                var url = Location.parse(input, relativeTo: panel.directory)
+                var focus: String?
+                var isDir: ObjCBool = false
+                if !url.isRemote, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                    focus = url.lastPathComponent // a file path jumps to its folder with the cursor on it
+                    url = url.deletingLastPathComponent()
+                }
+                panel.navigate(to: url, focus: focus)
             case .remote(let host):
                 if let last = lastRemoteDirectory[host] { panel.navigate(to: last); return }
                 let activity = beginActivity("Connecting to \(host) …")
@@ -357,18 +382,58 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         }
     }
 
-    @objc func goToFolder(_ sender: Any?) {
-        guard let input = Dialogs.prompt(title: "Go to folder (or host:/path):", value: active.directory.displayPath,
-                                         confirm: "Go"),
-              !input.isEmpty else { return }
-        var url = Location.parse(input, relativeTo: active.directory)
-        var focus: String?
-        var isDir: ObjCBool = false
-        if !url.isRemote, FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
-            focus = url.lastPathComponent // a file path jumps to its folder with the cursor on it
-            url = url.deletingLastPathComponent()
+    /// Rows for the go-to picker: the places matching the query, then the visited folders matching it
+    /// (zoxide-style, best first), and the typed path itself, which leads when it is clearly a path or exists.
+    private func goToRows(for query: String, in panel: PanelController, places: [PickerLocation]) -> [PickerLocation] {
+        let fm = FileManager.default
+        let input = query.trimmingCharacters(in: .whitespaces)
+        let current = panel.directory.displayPath
+
+        var stale: [String] = []
+        var rows = input.isEmpty ? places : places.filter {
+            $0.title.localizedCaseInsensitiveContains(input) || $0.detail.localizedCaseInsensitiveContains(input)
         }
-        active.navigate(to: url, focus: focus)
+        let placeCount = rows.count
+        for path in history.matches(input) where path != current && rows.count < placeCount + 50 {
+            let url = Location.parse(path, relativeTo: panel.directory)
+            guard url.isRemote || fm.fileExists(atPath: url.path) else { stale.append(path); continue }
+            rows.append(PickerLocation(title: url.lastPathComponent,
+                                       detail: url.isRemote ? path : (path as NSString).abbreviatingWithTildeInPath,
+                                       available: true, target: .path(path)))
+        }
+        if !stale.isEmpty {
+            stale.forEach { history.remove($0) }
+            saveHistory()
+        }
+        guard !input.isEmpty else { return rows }
+
+        let url = Location.parse(input, relativeTo: panel.directory)
+        let exists = !url.isRemote && fm.fileExists(atPath: url.path)
+        let typed = PickerLocation(title: input, detail: "typed path → \(url.displayPath)",
+                                   available: url.isRemote || exists, target: .path(input))
+        let namesHost = Location.parse(input, relativeTo: URL(fileURLWithPath: "/")).isRemote
+        let isExplicit = namesHost || ["/", "~", "."].contains(input.prefix(1))
+        return isExplicit || exists ? [typed] + rows : rows + [typed]
+    }
+
+    private func loadHistory() {
+        history = VisitHistory(text: (try? String(contentsOf: historyFile, encoding: .utf8)) ?? "")
+    }
+
+    private func saveHistory() {
+        do {
+            try FileManager.default.createDirectory(at: historyFile.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try history.text.write(to: historyFile, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("Cannot save visited folders: \(error.localizedDescription)")
+        }
+    }
+
+    @objc func editVisitedFolders(_ sender: Any?) {
+        loadHistory()
+        saveHistory() // make sure the file exists
+        openInEditor(historyFile)
     }
 
     @objc func goHome(_ sender: Any?) {

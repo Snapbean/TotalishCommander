@@ -4,6 +4,8 @@ struct PickerLocation {
     enum Target {
         case local(URL)
         case remote(host: String)
+        /// Text to resolve like typed Go To input: a path or "host:/path".
+        case path(String)
     }
 
     let title: String
@@ -19,6 +21,8 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private static var current: LocationPicker? // keeps the picker alive while its sheet is up
 
     private let all: [PickerLocation]
+    /// Produces the rows for a query; nil filters `all` by substring.
+    private let results: ((String) -> [PickerLocation])?
     private var shown: [PickerLocation]
     private let completion: (PickerLocation) -> Void
     private let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 380),
@@ -26,29 +30,33 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private let search = NSSearchField()
     private let table = NSTableView()
 
-    static func show(on window: NSWindow, title: String, locations: [PickerLocation],
+    static func show(on window: NSWindow, title: String, placeholder: String = "Type to filter",
+                     locations: [PickerLocation], results: ((String) -> [PickerLocation])? = nil,
                      completion: @escaping (PickerLocation) -> Void) {
-        let picker = LocationPicker(title: title, locations: locations, completion: completion)
+        let picker = LocationPicker(title: title, placeholder: placeholder, locations: locations, results: results,
+                                    completion: completion)
         current = picker
         window.beginSheet(picker.sheet)
         picker.sheet.makeFirstResponder(picker.search)
     }
 
-    private init(title: String, locations: [PickerLocation], completion: @escaping (PickerLocation) -> Void) {
+    private init(title: String, placeholder: String, locations: [PickerLocation],
+                 results: ((String) -> [PickerLocation])?, completion: @escaping (PickerLocation) -> Void) {
         all = locations
         shown = locations
+        self.results = results
         self.completion = completion
         super.init()
-        buildUI(title: title)
+        buildUI(title: title, placeholder: placeholder)
         selectFirstAvailable()
     }
 
-    private func buildUI(title: String) {
+    private func buildUI(title: String, placeholder: String) {
         let label = NSTextField(labelWithString: title)
         label.font = Theme.boldFont
         label.textColor = Theme.text
 
-        search.placeholderString = "Type to filter"
+        search.placeholderString = placeholder
         search.font = Theme.font
         search.delegate = self
         search.sendsSearchStringImmediately = true
@@ -122,9 +130,13 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
     // MARK: - Search field
 
     func controlTextDidChange(_ obj: Notification) {
-        let query = search.stringValue.lowercased()
-        shown = query.isEmpty ? all : all.filter {
-            $0.title.lowercased().contains(query) || $0.detail.lowercased().contains(query)
+        if let results {
+            shown = results(search.stringValue)
+        } else {
+            let query = search.stringValue.lowercased()
+            shown = query.isEmpty ? all : all.filter {
+                $0.title.lowercased().contains(query) || $0.detail.lowercased().contains(query)
+            }
         }
         table.reloadData()
         selectFirstAvailable()

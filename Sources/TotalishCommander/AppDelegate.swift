@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         fkey: NSF2FunctionKey, modifiers: .option))
         go.addItem(.separator())
         go.addItem(withTitle: "Go to Folder…", action: #selector(MainWindowController.goToFolder(_:)), keyEquivalent: "G")
+        go.addItem(withTitle: "Edit Visited Folders…", action: #selector(MainWindowController.editVisitedFolders(_:)), keyEquivalent: "")
         go.addItem(withTitle: "Home", action: #selector(MainWindowController.goHome(_:)), keyEquivalent: "H")
         go.addItem(withTitle: "Same Folder in Other Panel", action: #selector(MainWindowController.syncOtherPanel(_:)), keyEquivalent: "=")
         main.addItem(submenu: go, title: "Go")

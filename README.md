@@ -33,15 +33,24 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
 | ⌘. | Cancel the most recent copy/move (or click Cancel on its progress bar) |
-| ⌥F1 / ⌥F2 | Location menu for the left / right panel: This Mac, volumes, Tailscale machines |
+| ⌥F1 / ⌥F2 | Go to, for the left / right panel: This Mac, volumes, Tailscale machines, visited folders, or a typed path |
 | ⌘R | Refresh |
 | ⌘⇧. | Show / hide hidden files |
-| ⌘⇧G | Go to folder (accepts `~`, relative paths, file paths and `host:/path`) |
+| ⌘⇧G | The same go-to list for the active panel: type parts of a visited folder (`dev tot`) or a path (`~`, relative paths, file paths, `host:/path`) |
 | ⌘⇧H | Home |
 | ⌘= | Show the active panel's folder in the other panel |
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for existing
 files you choose Overwrite, Skip Existing or Cancel.
+
+The go-to list ranks the folders you visited by how often and how recently you opened them, like
+[zoxide](https://github.com/ajeetdsouza/zoxide): the words you type must occur in the path in that order,
+the last one in the folder's own name. ↑/↓ pick another match, Return opens it. A typed path that exists
+(or starts with `/`, `~`, `.` or `host:`) comes first.
+
+The visited folders live in a plain-text file, `~/Library/Application Support/TotalishCommander/visited-folders.txt`
+(one line per folder: visits, last visit, path). Go → Edit Visited Folders… opens it in your text editor;
+edit or delete lines and save, the app re-reads it the next time it is needed.
 
 View → Appearance switches between System (follow macOS), Light and Dark; the choice is remembered.
 
