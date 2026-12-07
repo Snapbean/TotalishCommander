@@ -191,6 +191,8 @@ func remoteTransferResumesWithoutResendingCompletedData() throws {
         try out.write(contentsOf: block)
     }
     try out.close()
+    // An old date, which the upload keeps: a remote file modified around the time it is listed is never resumed.
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400)], ofItemAtPath: big.path)
 
     /// Runs `plan`, pauses it once more than 5 MB are at the target, calls `whilePaused`, resumes and waits for the end.
     func transferWithPause(_ plan: Transfers.Plan, partialSize: @escaping () -> Int64,
