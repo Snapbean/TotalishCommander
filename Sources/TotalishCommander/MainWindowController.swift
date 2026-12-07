@@ -268,6 +268,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         // The dialog shows the target panel's path, so read the input on that panel's machine:
         // "/Users/…" typed while the active panel is remote still means this Mac when the target is local.
         let destination = Location.parse(input, relativeTo: inactive.directory)
+        let origin = origin // the tabs may be others by the time the plan is made
 
         Task {
             // Planning may need the network (does the target exist? what would be overwritten?).
@@ -285,29 +286,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             }
             guard let choices = Transfers.resolve(conflicts, ask: Dialogs.askConflict) else { return }
             enqueue(kind, plan: plan, choices: choices,
-                    title: "\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …")
+                    title: "\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …", from: origin)
         }
     }
 
     /// Runs `plan` as a job in the transfer queue: it starts when the jobs before it are done or paused,
     /// and has its own progress row with Pause and Cancel. Existing files are handled per `choices`
     /// (by target, see `Transfers.conflicts` and `Transfers.resolve`); any that only turn up while the
-    /// job waits or runs are skipped and reported.
-    func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictChoice] = [:], title: String) {
-        enqueue(title: title) { progress in
+    /// job waits or runs are skipped and reported. `origin` is the tabs it was started in, when those
+    /// may no longer be the shown ones.
+    func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictChoice] = [:], title: String,
+                 from origin: Origin? = nil) {
+        enqueue(title: title, from: origin) { progress in
             Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices, progress: progress)
         }
     }
 
     /// Runs `work` as a job in the transfer queue, see above; it must follow the progress it is given.
-    func enqueue(title: String, work: @escaping @Sendable (TransferProgress) -> [TransferError]) {
+    func enqueue(title: String, from origin: Origin? = nil,
+                 work: @escaping @Sendable (TransferProgress) -> [TransferError]) {
         let activity = beginActivity(title)
+        let origin = origin ?? self.origin
         var queued: TransferQueue.Job?
         let job = transfers.add(work, completion: { [weak self] errors in
             guard let self, let queued else { return }
             endActivity(activity)
             progressList.finish(queued)
-            if queued.started { finish(errors) } // cancelled before it ran: nothing changed
+            if queued.started { finish(errors, from: origin) } // cancelled before it ran: nothing changed
         })
         queued = job
         progressList.add(title: title, job: job, queue: transfers)
@@ -499,19 +504,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// `focus` puts the active panel's cursor on that name afterwards.
     private func run(_ description: String, focus: String? = nil, _ work: @escaping @Sendable () -> [TransferError]) {
         let activity = beginActivity(description)
+        let origin = origin
         Task {
             let errors = await Task.detached(priority: .userInitiated, operation: work).value
             endActivity(activity)
-            finish(errors, focus: focus)
+            finish(errors, focus: focus, from: origin)
         }
     }
 
-    /// After a file operation: shows what changed in both panels and reports errors.
-    private func finish(_ errors: [TransferError], focus: String? = nil) {
-        left.clearVisibleMarks()
-        right.clearVisibleMarks()
-        active.reload(focus: focus)
-        inactive.reload()
+    /// After a file operation: shows what changed in both panels and reports errors. The marks that go
+    /// and the cursor that moves to `focus` are those of the tabs it was started in (`origin`), also
+    /// when other tabs are shown by now.
+    private func finish(_ errors: [TransferError], focus: String? = nil, from origin: Origin) {
+        origin.active?.clearVisibleMarks()
+        origin.other?.clearVisibleMarks()
+        origin.active?.reload(focus: focus)
+        for panel in [left, right] where panel !== origin.active { panel.reload() }
         report(errors)
     }
 
@@ -607,7 +615,10 @@ extension MainWindowController {
                 }
                 edit.skipCurrentChanges()
             case .success(.uploaded):
-                for panel in [left, right] where panel.directory == edit.remote.parentDirectory { panel.reload() }
+                // Every tab on that folder: a remote one in the background is not refreshed when it is shown again.
+                for panel in leftSide.tabs + rightSide.tabs where panel.directory == edit.remote.parentDirectory {
+                    panel.reload()
+                }
             case .success(.unchanged):
                 break
             case .failure(let error):
@@ -633,6 +644,7 @@ extension MainWindowController {
         guard !isMultiRenaming, !items.isEmpty else { return NSSound.beep() }
         if refusesChange(in: active) { return }
         isMultiRenaming = true
+        let origin = origin
         let activity = beginActivity("Listing \(directory.displayPath) …")
         Task {
             // The panel may hide files or be out of date; the preview checks against the folder itself.
@@ -641,7 +653,7 @@ extension MainWindowController {
             switch listing {
             case .success(let existing):
                 if let renames = MultiRenameDialog.run(items: items, existing: existing), !renames.isEmpty {
-                    return multiRename(renames, in: directory, undoing: false) // still marked as under way
+                    return multiRename(renames, in: directory, undoing: false, from: origin) // still marked as under way
                 }
             case .failure(let error):
                 showError(error.localizedDescription)
@@ -653,10 +665,10 @@ extension MainWindowController {
     @objc func undoMultiRename(_ sender: Any?) {
         guard !isMultiRenaming, let last = lastMultiRename else { return NSSound.beep() }
         isMultiRenaming = true
-        multiRename(last.renames.map { Rename(from: $0.to, to: $0.from) }, in: last.directory, undoing: true)
+        multiRename(last.renames.map { Rename(from: $0.to, to: $0.from) }, in: last.directory, undoing: true, from: origin)
     }
 
-    private func multiRename(_ renames: [Rename], in directory: URL, undoing: Bool) {
+    private func multiRename(_ renames: [Rename], in directory: URL, undoing: Bool, from origin: Origin) {
         let what = renames.count == 1 ? "\"\(renames[0].from)\"" : "\(renames.count) items"
         let activity = beginActivity(undoing ? "Undoing the rename of \(what) …" : "Renaming \(what) …")
         Task {
@@ -667,10 +679,7 @@ extension MainWindowController {
             case .success:
                 lastMultiRename = undoing ? nil : (directory, renames)
                 // Like the other file operations: marks on entries the quick filter hides stay.
-                left.clearVisibleMarks()
-                right.clearVisibleMarks()
-                active.reload(focus: active.directory == directory ? renames.first?.to : nil)
-                inactive.reload()
+                finish([], focus: origin.active?.directory == directory ? renames.first?.to : nil, from: origin)
             case .failure(let error):
                 // A failed batch is rolled back, so the marks stay and the last successful one can still be undone.
                 active.reload()
@@ -711,11 +720,16 @@ extension MainWindowController: NSMenuItemValidation {
             return canCompareFolders
         case #selector(packFiles(_:)):
             return !active.selectedSources.isEmpty
-        case #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)):
-            return activeSide.tabs.count > 1 // the last tab of a panel stays
-        case #selector(toggleTabLock(_:)):
-            menuItem.title = active.isLocked ? "Unlock Tab" : "Lock Tab"
-            return true
+        case #selector(newTab(_:)), #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)),
+             #selector(toggleTabLock(_:)):
+            if menuItem.action == #selector(toggleTabLock(_:)) {
+                menuItem.title = active.isLocked ? "Unlock Tab" : "Lock Tab"
+            }
+            // Not under the go-to sheet: it was opened for the tab that is shown, and goes there.
+            guard window?.attachedSheet == nil else { return false }
+            // The last tab of a panel stays.
+            return menuItem.action == #selector(newTab(_:)) || menuItem.action == #selector(toggleTabLock(_:))
+                || activeSide.tabs.count > 1
         default:
             return true
         }

@@ -77,17 +77,25 @@ as they were copied; the others stay in the source and are listed when the trans
 Each panel has tabs (menu Tabs). ⌘T opens the folder you are in once more, in a new tab right of the
 current one, with the cursor on the same file and the same sort order; from there the tab goes its own
 way. Every tab keeps its own folder, cursor, marks, sort order, quick filter and folder sizes; coming
-back to a tab on this Mac also shows what changed in its folder meanwhile. ⌃Tab / ⌃⇧Tab go to the next /
-previous tab, ⌘W closes the tab, and a panel always keeps its last one. The tabs appear in a strip above
-the panel as soon as there are two: click a tab to show it, its × to close it, + for a new one. A panel
-with a single tab shows no strip. Commands work on the tab that is shown: F5 / F6 go to the other panel's
-shown tab, ⇧F2 and ⌃S compare the two shown tabs.
+back to a tab on this Mac also shows what changed in its folder meanwhile (not inside an archive, and not
+while the tab is calculating folder sizes: ⌘R refreshes those). ⌃Tab / ⌃⇧Tab go to the next / previous
+tab, ⌘W closes the tab, and a panel always keeps its last one. The tabs are in a strip above each panel:
+click a tab to show it, its × to close it, + for a new one. They share the width; when there are too many
+to stay readable the strip scrolls and keeps the shown tab in view. Commands work on the tab that is
+shown: F5 / F6 go to the other panel's shown tab, ⇧F2 and ⌃S compare the two shown tabs. When a copy,
+move, rename or delete ends, the marks it clears and the cursor it moves are those of the tab it was
+started in, even if you have switched to another tab meanwhile. While the go-to list (⌥F1 / ⌥F2 / ⌘⇧G)
+is open the tab commands are switched off.
 
-⌘L locks a tab to its folder, shown by a lock in the strip (which then also appears for a single tab).
-Whatever would change the folder of a locked tab, Return on a folder or an archive, Backspace, ⌘⇧G,
-⌥F1 / ⌥F2, ⌘⇧H, ⌘= from the other panel, opens that folder in a new tab right of it instead, and the
-locked tab stays as it is. ⌘L again unlocks it. A locked tab whose folder is deleted is unlocked and
-moves to the nearest folder that still exists, like any other tab.
+⌘L locks a tab to its folder, shown by a lock in the strip. Whatever would change the folder of a locked
+tab, Return on a folder or an archive, Backspace, ⌘⇧G, ⌥F1 / ⌥F2, ⌘⇧H, ⌘= from the other panel, opens
+that folder in a new tab right of it instead, and the locked tab stays as it is. ⌘L again unlocks it. A
+locked tab whose folder is deleted is unlocked and moves to the nearest folder that still exists, like
+any other tab.
+
+A new tab appears once its folder is listed: at once on this Mac, after a moment for a remote folder or
+an archive (the title bar says what is being opened). A folder that can't be listed gets a message and
+no tab.
 
 Tabs are restored at launch with their folder, sort order and lock, and the tab that was shown; cursor
 and marks are not. Only folders on this Mac are restored: a tab on a remote machine is left out, a tab

@@ -24,6 +24,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private(set) var directory: URL
     /// A locked tab stays in its folder: going elsewhere opens a new tab.
     var isLocked = false
+    /// A listing has arrived at least once. A tab restored at launch has none until it is shown.
+    private(set) var isListed = false
+    /// Called once with whether the next listing arrived (true) or failed (false): a new tab is only
+    /// added to its panel when it has something to show.
+    var onFirstListing: ((Bool) -> Void)?
     /// The rows shown: the listing narrowed by the quick filter.
     private(set) var items: [FileItem] = []
     /// The whole listing of `directory`, including what the quick filter hides.
@@ -70,10 +75,17 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         self.sortOrder = sortOrder
         super.init(nibName: nil, bundle: nil)
         // Quitting ends a size calculation, so no `du` is left behind on its ssh connection.
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
-                                               queue: .main) { [weak self] _ in
+        quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                                              queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { _ = self?.cancelSizing() }
         }
+    }
+
+    /// Tabs come and go, so each takes its observer with it. Written once, in `init`.
+    nonisolated(unsafe) private var quitObserver: NSObjectProtocol?
+
+    deinit {
+        if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -213,8 +225,15 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             return true
         } catch {
             delegate?.showError("Cannot open \(target.path):\n\(error.localizedDescription)")
+            firstListing(arrived: false)
             return false
         }
+    }
+
+    private func firstListing(arrived: Bool) {
+        let report = onFirstListing
+        onFirstListing = nil
+        report?(arrived)
     }
 
     private func loadRemote(_ target: URL, focus: String?, keepSizes: Bool, generation: Int) {
@@ -246,6 +265,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
                     guard fm.fileExists(atPath: target.archiveFile.path) else { return }
                 }
                 delegate?.showError("Cannot open \(target.displayPath):\n\(error.localizedDescription)")
+                firstListing(arrived: false)
             }
         }
     }
@@ -280,6 +300,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         if changed { delegate?.panelDidChangeDirectory(self) }
         calculateSizes(of: waiting, alert: false)
         sizeAlerts = alerts.intersection(waiting)
+        isListed = true
+        firstListing(arrived: true)
     }
 
     /// Re-reads the current directory, keeping the cursor on the same file if it still exists.
@@ -481,6 +503,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard sizeRun == nil else { return } // the run under way gets to them
         let progress = TransferProgress()
         sizeRun = progress
+        // The activity ends through the delegate it began with: a tab closed meanwhile no longer has one.
+        let delegate = delegate
         let activity = delegate?.beginActivity("Calculating folder sizes … (⌘. cancels)")
         Task {
             var errors: [String] = []

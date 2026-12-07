@@ -16,5 +16,7 @@ let package = Package(
         .target(name: "TotalishCore"),
         .executableTarget(name: "TotalishCommander", dependencies: ["TotalishCore"]),
         .testTarget(name: "TotalishCoreTests", dependencies: ["TotalishCore"], swiftSettings: testSettings),
+        .testTarget(name: "TotalishCommanderTests", dependencies: ["TotalishCommander", "TotalishCore"],
+                    swiftSettings: testSettings),
     ]
 )

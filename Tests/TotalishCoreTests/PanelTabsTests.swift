@@ -142,6 +142,70 @@ struct PanelTabsTests {
         #expect(restored(json(1)).tabs[1].locked)
     }
 
+    @Test func aStoredTabWithoutSortOrderOrLockKeepsItsFolder() {
+        let tabs = restored("{\"tabs\":[{\"path\":\"/a\"},{\"path\":\"/b\",\"locked\":true},"
+            + "{\"path\":\"/c\",\"sort\":\"size:desc\",\"locked\":\"yes\"}],\"active\":2}")
+
+        #expect(tabs.tabs == [SavedTab(path: "/a"), SavedTab(path: "/b", locked: true), SavedTab(path: "/c", sort: sizeDown)])
+        #expect(tabs.active == 2)
+    }
+
+    @Test func aStoredTabThatCannotBeReadDoesNotTakeTheOthersWithIt() {
+        let json = { (active: Int) in "{\"tabs\":[{\"path\":\"/a\",\"sort\":\"name:asc\",\"locked\":false},"
+            + "{\"sort\":\"size:desc\",\"locked\":true},7,{\"path\":\"/my files\",\"sort\":\"size:desc\",\"locked\":true}],"
+            + "\"active\":\(active)}" }
+
+        #expect(restored(json(3), legacyPath: "/old").tabs == [SavedTab(path: "/a"), SavedTab(path: "/my files", sort: sizeDown, locked: true)])
+        #expect(restored(json(3)).active == 1)
+        #expect(restored(json(1)).active == 0) // the shown tab was unreadable: the one before it
+    }
+
+    @Test func aMissingActiveIndexIsTheFirstTab() {
+        let tabs = restored("{\"tabs\":[{\"path\":\"/a\"},{\"path\":\"/b\"}]}")
+
+        #expect(tabs.tabs.map(\.path) == ["/a", "/b"])
+        #expect(tabs.active == 0)
+    }
+
+    @Test func whenNoStoredTabCanBeReadTheFallbackOpens() {
+        #expect(restored("{\"tabs\":[{\"sort\":\"name:asc\"},null],\"active\":0}", legacyPath: "/old") == restored(nil))
+    }
+
+    // MARK: - The order of the tabs
+
+    @Test func aNewTabOpensRightOfItsOrigin() {
+        #expect(TabRules.indexForNewTab(origin: 0, selected: 0) == 1)
+        #expect(TabRules.indexForNewTab(origin: 2, selected: 2) == 3)
+        // Opened from a tab in the background (a locked one that finished loading): right of that one.
+        #expect(TabRules.indexForNewTab(origin: 0, selected: 3) == 1)
+        // The origin was closed meanwhile: right of the shown tab.
+        #expect(TabRules.indexForNewTab(origin: nil, selected: 1) == 2)
+    }
+
+    @Test func closingTheShownTabShowsItsRightNeighbourOrTheNewLastOne() {
+        #expect(TabRules.selection(afterClosing: 0, selected: 0, remaining: 2) == 0)
+        #expect(TabRules.selection(afterClosing: 1, selected: 1, remaining: 2) == 1)
+        #expect(TabRules.selection(afterClosing: 2, selected: 2, remaining: 2) == 1)
+        #expect(TabRules.selection(afterClosing: 1, selected: 1, remaining: 1) == 0)
+    }
+
+    @Test func closingAnotherTabKeepsTheShownOne() {
+        // Tabs a b c d with c shown (2): closing a or b moves it one to the left, closing d doesn't.
+        #expect(TabRules.selection(afterClosing: 0, selected: 2, remaining: 3) == 1)
+        #expect(TabRules.selection(afterClosing: 1, selected: 2, remaining: 3) == 1)
+        #expect(TabRules.selection(afterClosing: 3, selected: 2, remaining: 3) == 2)
+    }
+
+    @Test func steppingThroughTheTabsWrapsAround() {
+        #expect(TabRules.step(from: 0, by: 1, count: 3) == 1)
+        #expect(TabRules.step(from: 2, by: 1, count: 3) == 0)
+        #expect(TabRules.step(from: 0, by: -1, count: 3) == 2)
+        #expect(TabRules.step(from: 1, by: -1, count: 3) == 0)
+        #expect(TabRules.step(from: 0, by: 1, count: 1) == 0)
+        #expect(TabRules.step(from: 0, by: -1, count: 1) == 0)
+        #expect(TabRules.step(from: 1, by: -7, count: 3) == 0)
+    }
+
     // MARK: - Locked tabs
 
     @Test func aLockedTabOpensAnotherFolderInANewTab() {

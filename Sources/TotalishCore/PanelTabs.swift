@@ -15,12 +15,30 @@ public struct SavedTab: Codable, Equatable, Sendable {
     }
 
     public var sortOrder: FileSortOrder { FileSortOrder(storageValue: sort) ?? .default }
+
+    /// Only the folder is needed; a missing or unreadable sort order or lock is the default.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        path = try values.decode(String.self, forKey: .path)
+        sort = (try? values.decode(String.self, forKey: .sort)) ?? FileSortOrder.default.storageValue
+        locked = (try? values.decode(Bool.self, forKey: .locked)) ?? false
+    }
 }
 
 /// The tabs of one panel as they are kept in the preferences: at least one, and which of them is shown.
-public struct SavedTabs: Codable, Equatable, Sendable {
+public struct SavedTabs: Encodable, Equatable, Sendable {
     public private(set) var tabs: [SavedTab]
     public private(set) var active: Int
+
+    /// The stored form, read leniently: a tab that can't be read is nil and doesn't take the others with it.
+    private struct Stored: Decodable {
+        struct Tab: Decodable {
+            let tab: SavedTab?
+            init(from decoder: Decoder) { tab = try? SavedTab(from: decoder) }
+        }
+        let tabs: [Tab]
+        let active: Int?
+    }
 
     /// What to remember of a panel's open tabs. Only folders on this Mac are restored at launch: a tab on
     /// a remote machine is left out, and one inside an archive counts as the folder the archive is in.
@@ -37,9 +55,10 @@ public struct SavedTabs: Codable, Equatable, Sendable {
     /// when nothing else is left.
     public init(storageValue: String?, legacyPath: String?, legacySort: String?, fallback: String,
                 exists: (String) -> Bool) {
-        if let stored = storageValue.flatMap({ try? JSONDecoder().decode(SavedTabs.self, from: Data($0.utf8)) }),
+        if let stored = storageValue.flatMap({ try? JSONDecoder().decode(Stored.self, from: Data($0.utf8)) }),
            !stored.tabs.isEmpty {
-            self = SavedTabs(tabs: stored.tabs, active: stored.active, keeping: stored.tabs.map { exists($0.path) })
+            self = SavedTabs(tabs: stored.tabs.map { $0.tab ?? SavedTab(path: "") }, active: stored.active ?? 0,
+                             keeping: stored.tabs.map { $0.tab.map { exists($0.path) } ?? false })
                 ?? SavedTabs(tabs: [SavedTab(path: fallback)], active: 0, keeping: [true])!
         } else {
             let sort = legacySort.flatMap(FileSortOrder.init(storageValue:)) ?? .default
@@ -71,6 +90,23 @@ public enum TabRules {
     /// folder again (a refresh, or the same path written differently) does not.
     public static func opensNewTab(locked: Bool, from: URL, to: URL) -> Bool {
         locked && place(from) != place(to)
+    }
+
+    /// Where a tab opened from the tab at `origin` goes: right of it, or right of the shown tab when
+    /// the origin is no longer open.
+    public static func indexForNewTab(origin: Int?, selected: Int) -> Int {
+        (origin ?? selected) + 1
+    }
+
+    /// The tab shown once the tab at `index` is closed, as an index into the `count` tabs that remain:
+    /// still the same tab, or, when the shown one was closed, its right neighbour, else the new last one.
+    public static func selection(afterClosing index: Int, selected: Int, remaining count: Int) -> Int {
+        index < selected ? selected - 1 : min(selected, count - 1)
+    }
+
+    /// The tab `delta` steps from `selected` among `count` tabs, around the ends.
+    public static func step(from selected: Int, by delta: Int, count: Int) -> Int {
+        ((selected + delta) % count + count) % count
     }
 
     /// A folder as text that is equal exactly for the same folder: machine, archive depth and tidied path.

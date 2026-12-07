@@ -27,6 +27,15 @@ extension MainWindowController {
         leftSide.tabs.contains { $0 === panel } ? leftSide : rightSide
     }
 
+    /// The tabs a file operation starts in. Its marks and its cursor belong to them, whichever tabs are
+    /// shown when it ends.
+    struct Origin {
+        weak var active: PanelController?
+        weak var other: PanelController?
+    }
+
+    var origin: Origin { Origin(active: active, other: inactive) }
+
     @objc func newTab(_ sender: Any?) { activeSide.newTab() }
     @objc func closeTab(_ sender: Any?) { activeSide.close(activeSide.selected) }
     @objc func nextTab(_ sender: Any?) { activeSide.step(1) }
@@ -41,7 +50,6 @@ extension MainWindowController {
 
 /// One side of the commander: its tabs, each a `PanelController` of its own with its folder, cursor, marks,
 /// sort order, filter and folder sizes, and the strip to pick one from. One tab is shown at a time.
-/// The strip is hidden while there is a single tab that is not locked.
 final class PanelSide: NSViewController {
     private(set) var tabs: [PanelController]
     private(set) var selected: Int
@@ -54,7 +62,6 @@ final class PanelSide: NSViewController {
 
     private let strip = TabStrip()
     private let content = NSView()
-    private var stripHeight: NSLayoutConstraint!
 
     init(_ saved: SavedTabs) {
         tabs = saved.tabs.map { tab in
@@ -79,12 +86,11 @@ final class PanelSide: NSViewController {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
-        stripHeight = strip.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            stripHeight,
+            strip.heightAnchor.constraint(equalToConstant: 26),
             content.topAnchor.constraint(equalTo: strip.bottomAnchor),
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -110,18 +116,26 @@ final class PanelSide: NSViewController {
         open(current.directory, focus: current.cursorItem?.name, from: current)
     }
 
-    /// Opens `url` in a new tab to the right of `origin`, sorted like it, and shows it. A local folder
-    /// that can't be listed gets a message and no tab.
+    /// Opens `url` in a new tab to the right of `origin`, sorted like it, and shows it. The tab appears
+    /// once the folder is listed (at once for a local one; a remote one or an archive takes a moment);
+    /// a folder that can't be listed gets a message and no tab.
     func open(_ url: URL, focus: String?, from origin: PanelController) {
         let tab = PanelController(directory: origin.directory, sortOrder: origin.sortOrder)
-        tab.delegate = origin.delegate
+        let delegate = origin.delegate
+        tab.delegate = delegate
         tab.showHidden = origin.showHidden
-        tab.isActive = isActive
         _ = tab.view
-        guard tab.navigate(to: url, focus: focus) else { return }
-        let index = (tabs.firstIndex { $0 === origin } ?? selected) + 1
-        tabs.insert(tab, at: index)
-        show(index, focus: false)
+        let activity = delegate?.beginActivity("Opening \(url.displayPath) in a new tab …")
+        // The tab is kept alive by this closure until its listing has arrived or failed.
+        tab.onFirstListing = { [weak self, weak origin] arrived in
+            if let activity { delegate?.endActivity(activity) }
+            guard let self, arrived else { return }
+            let index = TabRules.indexForNewTab(origin: tabs.firstIndex { $0 === origin }, selected: selected)
+            tab.isActive = isActive
+            tabs.insert(tab, at: index)
+            show(index, focus: false)
+        }
+        tab.navigate(to: url, focus: focus)
     }
 
     /// ⌘W, or the × of a tab. The last tab stays.
@@ -130,26 +144,31 @@ final class PanelSide: NSViewController {
         let tab = tabs.remove(at: index)
         tab.cancelSizing()
         tab.delegate = nil // whatever it is still loading no longer matters
+        let stays = TabRules.selection(afterClosing: index, selected: selected, remaining: tabs.count)
         if index == selected {
-            select(min(index, tabs.count - 1), focus: false)
+            select(stays, focus: false)
         } else {
-            if index < selected { selected -= 1 }
+            selected = stays
             refresh()
             onChange?()
         }
     }
 
-    /// Shows the tab at `index` as it was left, and picks up what changed in its folder meanwhile
-    /// (local folders only, like the refresh when the window gets the keyboard back).
+    /// Shows the tab at `index` as it was left, and picks up what changed in its folder meanwhile, like
+    /// the refresh when the window gets the keyboard back. Not on a remote machine or inside an archive,
+    /// where a listing costs a connection or reading the archive through, and not while folder sizes are
+    /// being calculated, which a new listing would start over. A tab restored at launch is listed here.
     func select(_ index: Int, focus: Bool) {
         show(index, focus: focus)
-        if !current.directory.isRemote { current.reload(keepSizes: true) }
+        if !current.isListed || !(current.directory.needsLocalCopy || current.isSizing) {
+            current.reload(keepSizes: true)
+        }
     }
 
     /// ⌃Tab / ⌃⇧Tab: the next or previous tab, around the ends.
     func step(_ delta: Int) {
         guard tabs.count > 1 else { return NSSound.beep() }
-        select((selected + delta + tabs.count) % tabs.count, focus: false)
+        select(TabRules.step(from: selected, by: delta, count: tabs.count), focus: false)
     }
 
     func toggleLock() {
@@ -162,8 +181,6 @@ final class PanelSide: NSViewController {
     func refresh() {
         strip.show(tabs.map { (Self.title($0.directory), $0.directory.displayPath, $0.isLocked) },
                    selected: selected)
-        strip.isHidden = tabs.count == 1 && !current.isLocked
-        stripHeight.constant = strip.isHidden ? 0 : 26
     }
 
     private static func title(_ directory: URL) -> String {
@@ -189,35 +206,53 @@ final class PanelSide: NSViewController {
     }
 }
 
-/// The row of tabs above a panel, with a + at its end.
+/// The row of tabs above a panel, with a + at its end. The tabs share the width equally; when there are
+/// too many to stay readable they keep a minimum width and the row scrolls, the shown tab kept in view.
 final class TabStrip: NSView {
     var onSelect: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
     var onAdd: (() -> Void)?
     private let stack = NSStackView()
+    private let scroll = NSScrollView()
+    static let minimumTabWidth: CGFloat = 96
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        clipsToBounds = true // while hidden at height 0
         stack.orientation = .horizontal
         stack.distribution = .fillEqually
         stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = stack
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = false
+        scroll.hasVerticalScroller = false
+        scroll.verticalScrollElasticity = .none
+        // As wide as the strip while the tabs fit, wider (and scrolling) when their minimum widths need more.
+        let fill = stack.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
+        fill.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentView.bottomAnchor),
+            stack.widthAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.widthAnchor),
+            fill,
+        ])
         let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab")!,
                            target: self, action: #selector(addClicked))
         add.isBordered = false
         add.contentTintColor = Theme.dimText
         add.toolTip = "New Tab (⌘T)"
-        for v in [stack, add] {
+        for v in [scroll, add] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.heightAnchor.constraint(equalToConstant: 22),
-            add.leadingAnchor.constraint(equalTo: stack.trailingAnchor, constant: 4),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.heightAnchor.constraint(equalToConstant: 22),
+            add.leadingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: 4),
             add.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            add.centerYAnchor.constraint(equalTo: stack.centerYAnchor),
+            add.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             add.widthAnchor.constraint(equalToConstant: 18),
         ])
     }
@@ -232,8 +267,12 @@ final class TabStrip: NSView {
             item.onSelect = { [weak self] in self?.onSelect?(index) }
             item.onClose = { [weak self] in self?.onClose?(index) }
             item.close.isHidden = tabs.count == 1 // the last tab stays
+            item.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumTabWidth).isActive = true
             stack.addArrangedSubview(item)
         }
+        layoutSubtreeIfNeeded()
+        let shown = stack.arrangedSubviews[selected]
+        shown.scrollToVisible(shown.bounds)
     }
 
     @objc private func addClicked() { onAdd?() }
@@ -257,6 +296,7 @@ final class TabItem: NSView {
         close.imageScaling = .scaleProportionallyDown
         close.contentTintColor = Theme.dimText
         close.toolTip = "Close Tab (⌘W)"
+        close.setAccessibilityLabel("Close tab \(title)")
         let label = NSTextField(labelWithString: title)
         label.font = selected ? Theme.smallBoldFont : Theme.smallFont
         label.textColor = selected ? Theme.text : Theme.dimText
