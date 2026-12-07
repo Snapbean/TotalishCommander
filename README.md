@@ -29,7 +29,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘I, Num* | Invert the marks |
 | ⌘F | Quick filter: narrows the active panel as you type; Return or ↓ goes back to the list, Esc clears the filter |
 | typing letters | Jump to file by name |
-| F3 | Quick Look the file under the cursor (follows the cursor; F3/Esc closes) |
+| F3 | Quick Look the file under the cursor (follows the cursor; F3/Esc closes). Inside an archive the preview does not follow by itself: F3 shows the file the cursor is on, Esc closes |
 | F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per panel |
 | F5 | Copy marked files (or file under cursor) to the other panel |
@@ -76,7 +76,7 @@ Backspace at its top level returns to the folder it is in, with the cursor on th
 listed from its index and not unpacked (a compressed tar has to be read through once, so a large one
 takes a moment). Sorting, marking, the quick filter, F3 and Return on a file work as usual: the file is
 unpacked to a temporary copy first. An open Quick Look does not unpack the files the cursor passes; F3
-shows the one it is on. An archive inside an archive is opened with its default app, not browsed. Space
+shows the one it is on, and closes the preview only on a file it already shows (Esc always closes). An archive inside an archive is opened with its default app, not browsed. Space
 on a folder shows the size of the files in it. F5 copies files and folders out, to a local or a remote
 panel, as a normal transfer in the queue with progress, Pause and Cancel and the usual questions about
 existing files; however many entries are marked, the archive is read through once.
@@ -102,7 +102,9 @@ leaves nothing behind; if the name is taken by a file you are asked whether to r
 of that name is never replaced. Both panels must show folders on this Mac.
 
 A file or folder with a line break in its name cannot be copied to or from a remote machine: the copy is
-refused with a message.
+refused with a message. Symbolic links are not sent to a remote machine, from a folder or out of an
+archive: SFTP would send the file a link points at instead. Each is listed when the transfer ends, and
+the other files are copied.
 
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
 several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces

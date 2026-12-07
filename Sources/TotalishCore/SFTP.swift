@@ -31,15 +31,16 @@ public enum SFTP {
         ]
     }
 
-    /// Test seam, off unless a test turns it on (the app never does): `loopbackHost` is then served by a
-    /// local sftp-server process on this Mac instead of ssh, so tests can drive the real sftp client
-    /// without a network. Nothing listens anywhere; the server talks to sftp over a pipe.
-    static let loopbackEnabled = OSAllocatedUnfairLock(initialState: false)
+    /// Test seam, zero unless tests raise it (the app never does): while it is above zero, `loopbackHost`
+    /// is served by a local sftp-server process on this Mac instead of ssh, so tests can drive the real
+    /// sftp client without a network. Nothing listens anywhere; the server talks to sftp over a pipe.
+    /// A count, not a switch: tests that use it run side by side, each adds one and takes it away again.
+    static let loopbackUsers = OSAllocatedUnfairLock(initialState: 0)
     static let loopbackHost = "sftp-loopback"
 
     private static func connection(to host: String) -> [String] {
-        if host == loopbackHost, loopbackEnabled.withLock({ $0 }) { return ["-D", "/usr/libexec/sftp-server"] }
-        return sshOptions + [host]
+        if host == loopbackHost, loopbackUsers.withLock({ $0 > 0 }) { return ["-D", "/usr/libexec/sftp-server"] }
+        return sshOptions + ["--", host] // "--": a host is never read as an option
     }
 
     /// Runs sftp batch commands against `host` and returns stdout.
@@ -134,7 +135,7 @@ public enum SFTP {
 
     public static func list(_ directory: URL, showHidden: Bool, sort: FileSortOrder = .default) throws -> [FileItem] {
         let out = try run(directory.host!, ["ls -lan \(quote(directory.remotePath))"])
-        var items = SFTPListing.parse(out, in: directory).filter { showHidden || !$0.isHidden }
+        var items = SFTPListing.parse(out, in: directory, listed: [directory]).filter { showHidden || !$0.isHidden }
         items = sort.sorted(items)
         if let parent = directory.parentDirectory {
             items.insert(FileItem(url: parent, name: "..", isDirectory: true, isHidden: false, size: 0,
@@ -150,7 +151,7 @@ public enum SFTP {
         while !level.isEmpty {
             try Task.checkCancellation()
             let out = try run(root.host!, level.map { "ls -lan \(try quote($0.remotePath))" })
-            let items = SFTPListing.parse(out, in: root)
+            let items = SFTPListing.parse(out, in: root, listed: level)
             result += items
             level = items.filter(\.isDirectory).map(\.url)
         }
@@ -160,7 +161,8 @@ public enum SFTP {
     /// Current size of a (possibly still growing) remote file.
     static func size(of url: URL) throws -> Int64? {
         let out = try run(url.host!, ["ls -lan \(quote(url.remotePath))"])
-        return SFTPListing.parse(out, in: url.parentDirectory ?? url).first?.size
+        let parent = url.parentDirectory ?? url
+        return SFTPListing.parse(out, in: parent, listed: [parent]).first?.size
     }
 
     /// The entry for `url`, or nil when it doesn't exist.
@@ -199,10 +201,22 @@ public enum SFTP {
     }
 
     /// Creates `directories` (parents first) on `host` and uploads local files, all in one session.
-    static func upload(_ files: [FileCopy], creating directories: [URL], host: String, progress: TransferProgress) throws {
-        try runCopies(host: host, setup: directories.map { "-mkdir \(try quote($0.remotePath))" }, files: files,
+    /// A symbolic link is not sent: `put` follows it and would send the file it points at, wherever
+    /// that is, or stop the whole batch at a link to a folder. Returns the links that were left out.
+    static func upload(_ files: [FileCopy], creating directories: [URL], host: String,
+                       progress: TransferProgress) throws -> [TransferError] {
+        func isLink(_ file: FileCopy) -> Bool { // attributesOfItem looks at the link, not through it
+            (try? FileManager.default.attributesOfItem(atPath: file.from.path))?[.type] as? FileAttributeType == .typeSymbolicLink
+        }
+        let links = files.filter(isLink)
+        try runCopies(host: host, setup: directories.map { "-mkdir \(try quote($0.remotePath))" },
+                      files: files.filter { !isLink($0) },
                       command: { "\($1 ? "reput" : "put") -p \(try quote($0.from.path)) \(try quote($0.to.remotePath))" },
                       progress: progress)
+        return links.map {
+            progress.skip($0.size)
+            return TransferError(source: $0.from, message: "Symbolic links cannot be sent over SFTP.")
+        }
     }
 
     /// Downloads remote files (target folders must exist), all in one session.
@@ -310,11 +324,15 @@ public enum SFTP {
 /// Parses `ls -lan` output from the OpenSSH sftp client, which formats every server the same way:
 /// `drwxr-xr-x    5 1000     1000         4096 Dec  5 22:56 name`
 public enum SFTPListing {
-    public static func parse(_ output: String, in directory: URL, now: Date = Date()) -> [FileItem] {
-        output.split(separator: "\n").compactMap { parseLine(String($0), in: directory, now: now) }
+    /// `listed`: the remote folders the output is the listing of. A row is then only taken when it lies
+    /// directly in one of them: a file name with a line break in it reads as rows of its own, which
+    /// could name any path on the machine.
+    public static func parse(_ output: String, in directory: URL, listed: [URL]? = nil, now: Date = Date()) -> [FileItem] {
+        let folders = listed.map { Set($0.map { Location.normalize($0.remotePath) }) }
+        return output.split(separator: "\n").compactMap { parseLine(String($0), in: directory, folders: folders, now: now) }
     }
 
-    static func parseLine(_ line: String, in directory: URL, now: Date) -> FileItem? {
+    static func parseLine(_ line: String, in directory: URL, folders: Set<String>? = nil, now: Date) -> FileItem? {
         guard let m = line.firstMatch(
             of: /^([\-dlcbps][^\s]*)\s+\S+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{1,2}:\d{2}|\d{4}) (.+)$/
         ) else { return nil }
@@ -325,6 +343,9 @@ public enum SFTPListing {
         // `ls <dir>` prints each entry as "<dir>/<name>"; batched listings of several folders rely on that.
         let name = (path as NSString).lastPathComponent
         guard name != ".", name != ".." else { return nil }
+        // No names with control characters, as in an archive's listing.
+        guard !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
+        if let folders, !folders.contains(Location.normalize((path as NSString).deletingLastPathComponent)) { return nil }
         let url = path.hasPrefix("/") && directory.isRemote
             ? URL.remote(host: directory.host!, path: Location.normalize(path))
             : directory.child(name)

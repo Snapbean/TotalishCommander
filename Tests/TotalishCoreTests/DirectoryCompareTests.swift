@@ -396,10 +396,14 @@ private func checkAFolderDeleteKeepsWhatChanged(_ s: Sandbox, right side: (URL) 
 // MARK: - Over SFTP
 
 /// Local ↔ remote and remote ↔ remote with the real sftp client, against a local sftp-server process
-/// instead of ssh (`SFTP.loopbackEnabled`): "remote" paths are folders of the sandbox.
-@Suite struct DirectoryCompareLoopbackTests {
+/// instead of ssh (`SFTP.loopbackUsers`): "remote" paths are folders of the sandbox.
+@Suite final class DirectoryCompareLoopbackTests {
     init() {
-        SFTP.loopbackEnabled.withLock { $0 = true }
+        SFTP.loopbackUsers.withLock { $0 += 1 }
+    }
+
+    deinit {
+        SFTP.loopbackUsers.withLock { $0 -= 1 }
     }
 
     private func remote(_ url: URL) -> URL { .remote(host: SFTP.loopbackHost, path: url.path) }

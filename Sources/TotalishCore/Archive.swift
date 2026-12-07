@@ -80,7 +80,9 @@ public enum Archive {
     /// archive. tar unpacks into a hidden folder next to the first target, and each file is moved into
     /// place once it is complete: a cancelled copy leaves the finished files and nothing of the one in
     /// flight. Returns the files that could not be unpacked, each with tar's reason; the others are copied.
-    static func extract(_ files: [FileCopy], progress: TransferProgress) throws -> [TransferError] {
+    /// A target in `replacing` holds a file that is to be overwritten: it is, by the complete new file.
+    static func extract(_ files: [FileCopy], replacing: Set<URL> = [],
+                        progress: TransferProgress) throws -> [TransferError] {
         guard let first = files.first else { return [] }
         let fm = FileManager.default
         let entries = try index(of: first.from.archiveFile)
@@ -130,7 +132,16 @@ public enum Archive {
         var reasons: [String: String] = [:]
         func place(_ path: String, _ file: FileCopy) -> Bool {
             do {
-                try fm.moveItem(at: unpacked.appendingPathComponent(path), to: file.to)
+                let staged = unpacked.appendingPathComponent(path)
+                // rename(2) puts the new file in the old one's place in one step. Where it cannot
+                // (another volume), the old one goes first, now that the new one is complete.
+                if !replacing.contains(file.to) {
+                    try fm.moveItem(at: staged, to: file.to)
+                } else if rename(staged.path, file.to.path) != 0 {
+                    guard errno == EXDEV else { throw SFTPError(message: String(cString: strerror(errno))) }
+                    try fm.removeItem(at: file.to)
+                    try fm.moveItem(at: staged, to: file.to)
+                }
                 pending[path] = nil
                 return true
             } catch {
@@ -153,8 +164,9 @@ public enum Archive {
                     for mark in name.ranges(of: /: |Enter passphrase:/) {
                         guard let path = ArchiveListing.normalized(String(name[..<mark.lowerBound])), pending[path] != nil
                         else { continue }
-                        reasons[path] = name[mark] == ": " ? String(name[mark.upperBound...])
-                                                           : "Is encrypted, which is not supported."
+                        let reason = String(name[mark.lowerBound...])
+                        reasons[path] = reason.contains("passphrase") ? "Is encrypted, which is not supported."
+                                                                      : String(name[mark.upperBound...])
                         break
                     }
                     return

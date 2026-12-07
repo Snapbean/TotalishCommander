@@ -150,9 +150,9 @@ public enum Transfers {
                 }
             }
             for (archive, files) in Dictionary(grouping: unpacking.files, by: \.from.archiveFile) {
-                try step(archive) { errors += try Archive.extract(files, progress: progress) }
+                try step(archive) { errors += try Archive.extract(files, replacing: unpacking.replacing, progress: progress) }
             }
-            for relay in unpacking.relays { try step(relay.source, relay.send) }
+            for relay in unpacking.relays { try step(relay.source) { errors += try relay.send() } }
         } catch {
             // Cancelled.
             if let leftover = removePartialFile(progress) { errors.append(leftover) }
@@ -165,8 +165,12 @@ public enum Transfers {
     struct Unpacking {
         /// Files to unpack, to a folder on this Mac.
         var files: [FileCopy] = []
-        /// For a remote target they are unpacked into `staging`; `send` takes from there what has arrived.
-        var relays: [(source: URL, staging: URL, send: () throws -> Void)] = []
+        /// Local targets that hold a file the user chose to overwrite: it stays until the new one is
+        /// unpacked completely and is replaced then, so a failed or cancelled unpacking loses nothing.
+        var replacing: Set<URL> = []
+        /// For a remote target they are unpacked into `staging`; `send` takes from there what has arrived
+        /// and returns what it could not send.
+        var relays: [(source: URL, staging: URL, send: () throws -> [TransferError])] = []
     }
 
     /// After a cancel, the file that was being written is incomplete: remove it. Finished files stay.
@@ -249,7 +253,10 @@ public enum Transfers {
                 if existing.isDirectory != source.isDirectory {
                     throw SFTPError(message: "\(target.displayPath) exists and is a \(existing.isDirectory ? "folder" : "file").")
                 }
-                try remove(target, isDirectory: false)
+                // Out of an archive the new file only comes at the end of the transfer, if it comes at all:
+                // the existing one stays until then. Locally it is replaced by the unpacked file, on a
+                // remote machine by the upload.
+                if src.isArchive { unpacking.replacing.insert(target) } else { try remove(target, isDirectory: false) }
             }
         }
 
@@ -258,7 +265,7 @@ public enum Transfers {
             progress.skip(tree.size(of: source) * weight)
             return
         }
-        try copyFresh(source, in: tree, to: target, progress: progress, unpacking: &unpacking)
+        errors += try copyFresh(source, in: tree, to: target, progress: progress, unpacking: &unpacking)
         if kind == .move { try removeCopied(source, in: tree, errors: &errors) }
     }
 
@@ -297,8 +304,9 @@ public enum Transfers {
 
     /// Copies to a target that doesn't exist yet. Out of an archive, only the folders are made here:
     /// the files are left in `unpacking`, for the one pass over the archive at the end of the transfer.
+    /// Returns the files that were left out (symbolic links on their way to a remote machine).
     private static func copyFresh(_ source: FileItem, in tree: Tree, to target: URL, progress: TransferProgress,
-                                  unpacking: inout Unpacking) throws {
+                                  unpacking: inout Unpacking) throws -> [TransferError] {
         let fm = FileManager.default
         let (dirs, files) = tree.layout(source, at: target)
         let fromArchive = source.url.isArchive
@@ -318,7 +326,7 @@ public enum Transfers {
                 progress.finish()
             }
         case (false, true):
-            try SFTP.upload(files, creating: dirs, host: target.host!, progress: progress)
+            return try SFTP.upload(files, creating: dirs, host: target.host!, progress: progress)
         case (true, false):
             for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
             if fromArchive { unpacking.files += files }
@@ -328,12 +336,13 @@ public enum Transfers {
             // and an archive is unpacked here before its files can be sent.
             let staging = fm.temporaryDirectory.appendingPathComponent("tc-relay-\(UUID().uuidString)")
             let (stagedDirs, staged) = tree.layout(source, at: staging.appendingPathComponent(source.name))
-            /// Sends on what has arrived in the staging folder.
-            func send() throws {
-                let uploads = try zip(staged, files).filter { fm.fileExists(atPath: $0.0.to.path) }.map {
+            /// Sends on what has arrived in the staging folder (a link counts, wherever it leads).
+            func send() throws -> [TransferError] {
+                let arrived = zip(staged, files).filter { (try? fm.attributesOfItem(atPath: $0.0.to.path)) != nil }
+                let uploads = try arrived.map {
                     FileCopy(from: $0.to, to: $1.to, size: $0.size, modified: try item(at: $0.to)?.modified)
                 }
-                try SFTP.upload(uploads, creating: dirs, host: target.host!, progress: progress)
+                return try SFTP.upload(uploads, creating: dirs, host: target.host!, progress: progress)
             }
             // Out of an archive: unpacked, sent and removed when the transfer ends.
             if fromArchive { unpacking.relays.append((source.url, staging, send)) }
@@ -343,9 +352,10 @@ public enum Transfers {
                 unpacking.files += staged
             } else {
                 try SFTP.download(staged, host: source.url.host!, progress: progress)
-                try send()
+                return try send()
             }
         }
+        return []
     }
 
     /// Test seam, on unless a test turns it off (the app never does): without cloning, a copy within
@@ -539,9 +549,17 @@ public enum Transfers {
         }
         let local = urls.filter { !$0.isRemote }
         var errors = FileOperations.trash(local)
+        var listings: [URL: [FileItem]] = [:] // each folder is listed once, however many of its entries go
         for url in urls where url.isRemote {
             do {
-                guard let item = try SFTP.item(at: url) else {
+                let item: FileItem?
+                if let parent = url.parentDirectory {
+                    if listings[parent] == nil { listings[parent] = try SFTP.list(parent, showHidden: true) }
+                    item = listings[parent]!.first { !$0.isParentLink && $0.name == url.lastPathComponent }
+                } else {
+                    item = try SFTP.item(at: url)
+                }
+                guard let item else {
                     throw SFTPError(message: "\(url.displayPath) no longer exists.")
                 }
                 try SFTP.remove(url, isDirectory: item.isDirectory)

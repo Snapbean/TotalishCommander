@@ -165,6 +165,12 @@ private func copyOut(of folder: URL, only names: [String]? = nil, to out: String
         == ["ok.txt", "z last.txt"])
     #expect(s.read("out/ok.txt") == "ok" && s.read("out/z last.txt") == "z")
 
+    // Refused with "Overwrite" chosen: the file that was to be overwritten is still there.
+    try s.file("kept/Case.txt", "precious")
+    let pair: Transfers.Plan = ["Case.txt", "case.txt"].map { (top.child($0), s.root.appendingPathComponent("kept").child($0)) }
+    #expect(Transfers.transfer(.copy, plan: pair, policy: .overwrite).count == 2)
+    #expect(s.read("kept/Case.txt") == "precious")
+
     // Names the disk cannot tell apart, one at a time: each has its own content.
     #expect(try copyOut(of: top, only: ["Case.txt"], to: "upper", in: s).isEmpty)
     #expect(try copyOut(of: top, only: ["case.txt"], to: "lower", in: s).isEmpty)

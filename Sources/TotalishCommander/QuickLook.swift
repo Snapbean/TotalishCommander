@@ -25,8 +25,12 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
     }
 
     @objc func toggleQuickLook(_ sender: Any?) {
-        // A file the open preview has not fetched by itself (in an archive, or a big remote one) is fetched now.
-        if let item = previewItem, item.url.needsLocalCopy, !item.isDirectory, previewURL == nil {
+        let unfetched = previewItem.flatMap { $0.url.needsLocalCopy && !$0.isDirectory && previewURL == nil ? $0 : nil }
+        // F3 closes an open preview, except on a file in an archive that it has not unpacked: the
+        // preview does not do that by itself as the cursor moves, so F3 is what shows the file.
+        if isQuickLookVisible, unfetched?.url.isArchive != true {
+            QLPreviewPanel.shared().orderOut(nil)
+        } else if let item = unfetched {
             Task {
                 do {
                     _ = try await localCopy(of: item)
@@ -35,8 +39,6 @@ extension MainWindowController: @preconcurrency QLPreviewPanelDataSource, @preco
                     showError("Cannot open \(item.url.displayPath):\n\(error.localizedDescription)")
                 }
             }
-        } else if isQuickLookVisible {
-            QLPreviewPanel.shared().orderOut(nil)
         } else if previewURL != nil {
             showQuickLook()
         } else {

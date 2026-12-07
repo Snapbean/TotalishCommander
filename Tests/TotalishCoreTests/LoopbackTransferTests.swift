@@ -3,19 +3,19 @@ import Testing
 @testable import TotalishCore
 
 /// Pause, resume and cancel with the real sftp client, against a local sftp-server process instead of
-/// ssh (`SFTP.loopbackEnabled`): "remote" paths are folders of the sandbox. One at a time: the tests
+/// ssh (`SFTP.loopbackUsers`): "remote" paths are folders of the sandbox. One at a time: the tests
 /// move a few hundred megabytes each and depend on catching a transfer mid-file.
 @Suite(.serialized) final class LoopbackTransferTests {
     private static let megabyte = 1_048_576
     private static let size = Int64(256 * megabyte)
 
-    // The seam is on for the length of each test of this suite only.
+    // The seam is on for the length of each test; counted, because other loopback suites run alongside.
     init() {
-        SFTP.loopbackEnabled.withLock { $0 = true }
+        SFTP.loopbackUsers.withLock { $0 += 1 }
     }
 
     deinit {
-        SFTP.loopbackEnabled.withLock { $0 = false }
+        SFTP.loopbackUsers.withLock { $0 -= 1 }
     }
 
     private func setModified(_ url: URL, _ date: Date) throws {

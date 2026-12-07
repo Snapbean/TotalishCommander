@@ -195,7 +195,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         loadGeneration += 1
         isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
         if url.isRemote || url.isArchive { // an archive is read in the background too: a big one takes a while
-            loadRemote(url, focus: focus, generation: loadGeneration)
+            loadRemote(url, focus: focus, keepSizes: keepSizes, generation: loadGeneration)
             return true
         }
         let target = url.standardizedFileURL
@@ -209,7 +209,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
     }
 
-    private func loadRemote(_ target: URL, focus: String?, generation: Int) {
+    private func loadRemote(_ target: URL, focus: String?, keepSizes: Bool, generation: Int) {
         status.stringValue = "Loading \(target.displayPath) …"
         isLoadingRemote = true
         let (hidden, sort) = (showHidden, sortOrder)
@@ -224,7 +224,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             isLoadingRemote = false
             switch result {
             case .success(let list):
-                apply(list, at: target, focus: focus)
+                apply(list, at: target, focus: focus, keepSizes: keepSizes)
             case .failure(let error):
                 updateStatus()
                 if target == directory, target.isArchive {
@@ -280,7 +280,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard !isLoadingRemote else { return }
         let name = focus ?? cursorItem?.name
         if directory.isRemote || directory.isArchive {
-            navigate(to: directory, focus: name)
+            navigate(to: directory, focus: name, keepSizes: keepSizes)
             return
         }
         if !navigate(to: directory, focus: name, keepSizes: keepSizes) {

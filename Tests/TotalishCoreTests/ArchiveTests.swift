@@ -449,12 +449,16 @@ func packsMarkedEntriesIntoANewArchive(name: String) throws {
 // MARK: - Pause, cancel and remote targets
 
 /// One at a time: these catch tar in the middle of a big file, or use the sftp loopback
-/// (`SFTP.loopbackEnabled`, a local sftp-server process instead of ssh).
-@Suite(.serialized) struct ArchiveTransferTests {
+/// (`SFTP.loopbackUsers`, a local sftp-server process instead of ssh).
+@Suite(.serialized) final class ArchiveTransferTests {
     private static let size = 192 * 1_048_576
 
     init() {
-        SFTP.loopbackEnabled.withLock { $0 = true }
+        SFTP.loopbackUsers.withLock { $0 += 1 }
+    }
+
+    deinit {
+        SFTP.loopbackUsers.withLock { $0 -= 1 }
     }
 
     /// A gzipped tar of a small file followed by a big one of random bytes, which takes tar a moment to unpack.
@@ -664,5 +668,149 @@ func packsMarkedEntriesIntoANewArchive(name: String) throws {
         #expect(errors.isEmpty, "\(errors)")
         #expect(!s.exists("INJECTED"))
         #expect(try FileManager.default.contentsOfDirectory(atPath: target.appendingPathComponent("top").path) == ["ok.txt"])
+    }
+
+    // MARK: - Overwriting from an archive (the new file only comes at the end of the transfer)
+
+    private func run(_ tool: String, _ arguments: [String], in folder: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.currentDirectoryURL = folder
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
+    /// "Overwrite" for every existing target of `plan`.
+    private func overwriteAll(_ plan: Transfers.Plan) throws -> [URL: ConflictChoice] {
+        try #require(Transfers.resolve(try Transfers.conflicts(in: plan)) { _, _ in (.overwrite, true) })
+    }
+
+    @Test(arguments: [false, true])
+    func overwritingFromAnArchiveThatCannotBeUnpackedKeepsTheOldFiles(remote: Bool) throws {
+        let s = try Sandbox()
+        try s.file("build/a.txt", "new a")
+        try s.file("build/b.txt", "new b")
+        try run("/usr/bin/zip", ["-q", "-P", "password", "../locked.zip", "a.txt", "b.txt"], in: s.root.appendingPathComponent("build"))
+        try s.file("target/a.txt", "precious a")
+        try s.file("target/b.txt", "precious b")
+        let folder = s.root.appendingPathComponent("target")
+        let target = remote ? URL.remote(host: SFTP.loopbackHost, path: folder.path) : folder
+        let top = URL.archive(s.root.appendingPathComponent("locked.zip"))
+        let plan: Transfers.Plan = ["a.txt", "b.txt"].map { (top.child($0), target.child($0)) }
+        let errors = Transfers.transfer(.copy, plan: plan, policy: .skip, choices: try overwriteAll(plan))
+        #expect(errors.count == 2 && errors.allSatisfy { $0.message.contains("encrypted") }, "\(errors)")
+        #expect(s.read("target/a.txt") == "precious a" && s.read("target/b.txt") == "precious b")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["a.txt", "b.txt"])
+    }
+
+    @Test(arguments: [false, true])
+    func overwritingFromAnArchiveReplacesTheOldFiles(remote: Bool) throws {
+        let s = try Sandbox()
+        try s.file("build/a.txt", "new a")
+        try s.file("build/sub/b.txt", "new b")
+        try run("/usr/bin/tar", ["-cf", "../fine.tar", "a.txt", "sub"], in: s.root.appendingPathComponent("build"))
+        try s.file("target/a.txt", "old a, and longer")
+        try s.file("target/sub/b.txt", "old b")
+        let folder = s.root.appendingPathComponent("target")
+        let target = remote ? URL.remote(host: SFTP.loopbackHost, path: folder.path) : folder
+        let top = URL.archive(s.root.appendingPathComponent("fine.tar"))
+        let plan: Transfers.Plan = ["a.txt", "sub"].map { (top.child($0), target.child($0)) }
+        let errors = Transfers.transfer(.copy, plan: plan, policy: .skip, choices: try overwriteAll(plan))
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(s.read("target/a.txt") == "new a" && s.read("target/sub/b.txt") == "new b")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["a.txt", "sub"])
+    }
+
+    @Test func overwritingFromAnArchiveCancelledMidFileKeepsWhatWasNotReplaced() throws {
+        let s = try Sandbox()
+        let (archive, big) = try bigArchive(in: s)
+        try s.file("target/a small one.txt", "old small")
+        try s.file("target/" + big.lastPathComponent, "old big")
+        let target = s.root.appendingPathComponent("target")
+        let top = URL.archive(archive)
+        let plan: Transfers.Plan = ["a small one.txt", big.lastPathComponent].map { (top.child($0), target.child($0)) }
+        let choices = try overwriteAll(plan)
+        let progress = TransferProgress()
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            #expect(Transfers.transfer(.copy, plan: plan, policy: .skip, choices: choices, progress: progress).isEmpty)
+            finished.signal()
+        }
+        waitForMidFile(in: target)
+        // While the big file is being unpacked, the one it will replace is still there.
+        #expect(s.read("target/" + big.lastPathComponent) == "old big")
+        progress.cancel()
+        #expect(finished.wait(timeout: .now() + 60) == .success)
+        #expect(s.read("target/a small one.txt") == "small") // complete, so it took the old one's place
+        #expect(s.read("target/" + big.lastPathComponent) == "old big")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).sorted() == ["a small one.txt", big.lastPathComponent].sorted())
+
+        // Cancelled before the unpacking starts: nothing is touched.
+        try s.file("untouched/a small one.txt", "old small")
+        let early: Transfers.Plan = [(top.child("a small one.txt"), s.root.appendingPathComponent("untouched/a small one.txt"))]
+        let cancelled = TransferProgress()
+        cancelled.cancel()
+        _ = Transfers.transfer(.copy, plan: early, policy: .overwrite, progress: cancelled)
+        #expect(s.read("untouched/a small one.txt") == "old small")
+    }
+
+    // MARK: - Symbolic links on their way to a remote machine (sftp's put would send what they point at)
+
+    @Test(arguments: [false, true])
+    func symbolicLinksAreNotSentToARemoteMachine(fromArchive: Bool) throws {
+        let s = try Sandbox()
+        try s.file("home/.ssh/id_key", "PRIVATE KEY")
+        try s.file("home/folder/inside.txt", "inside")
+        try s.file("build/top/ok.txt", "ok")
+        try s.file("build/top/sub/also.txt", "also")
+        let fm = FileManager.default, top = s.root.appendingPathComponent("build/top")
+        try fm.createSymbolicLink(atPath: top.appendingPathComponent("notes.txt").path,
+                                  withDestinationPath: s.root.appendingPathComponent("home/.ssh/id_key").path)
+        try fm.createSymbolicLink(atPath: top.appendingPathComponent("a folder").path,
+                                  withDestinationPath: s.root.appendingPathComponent("home/folder").path)
+        try fm.createSymbolicLink(atPath: top.appendingPathComponent("zz dangling").path, withDestinationPath: "/nonexistent/zz")
+        try run("/usr/bin/tar", ["-cf", "../links.tar", "top"], in: s.root.appendingPathComponent("build"))
+
+        let source = fromArchive ? URL.archive(s.root.appendingPathComponent("links.tar")).child("top") : top
+        let target = URL.remote(host: SFTP.loopbackHost, path: try s.dir("remote").path)
+        let errors = Transfers.transfer(.copy, plan: [(source, target.child("top"))], policy: .skip)
+        #expect(Set(errors.map(\.source.lastPathComponent)) == ["notes.txt", "a folder", "zz dangling"], "\(errors)")
+        #expect(errors.count == 3 && errors.allSatisfy { $0.message.contains("Symbolic links") })
+        // The other files arrive; nothing a link points at does.
+        #expect(s.read("remote/top/ok.txt") == "ok" && s.read("remote/top/sub/also.txt") == "also")
+        #expect(try fm.contentsOfDirectory(atPath: s.root.appendingPathComponent("remote/top").path).sorted() == ["ok.txt", "sub"])
+
+        // On this Mac a link stays the link it is.
+        let local = try s.dir("local")
+        #expect(Transfers.transfer(.copy, plan: [(source, local.appendingPathComponent("top"))], policy: .skip).isEmpty)
+        #expect(try fm.destinationOfSymbolicLink(atPath: local.appendingPathComponent("top/notes.txt").path)
+            == s.root.appendingPathComponent("home/.ssh/id_key").path)
+    }
+
+    // MARK: - Remote listings (a file name with a line break reads as rows of its own)
+
+    @Test func aRemoteNameCannotAddRowsToAListing() throws {
+        let s = try Sandbox()
+        let victim = try s.file("elsewhere/victim.txt", "precious")
+        let folder = try s.dir("shared/project")
+        try s.file("shared/project/readme.txt", "r")
+        try s.file("shared/project/tab\there", "t")
+        // The name's second line is a listing row for a file elsewhere on the machine.
+        try s.file("shared/project/x\n-rw-r--r--    1 501      20              8 Dec  1  2020 \(victim.path)", "f")
+        let remote = URL.remote(host: SFTP.loopbackHost, path: folder.path)
+
+        let listed = try SFTP.list(remote, showHidden: true).filter { !$0.isParentLink }
+        #expect(listed.allSatisfy { $0.url.parentDirectory == remote }, "\(listed.map(\.url.remotePath))")
+        #expect(!listed.contains { $0.name == "victim.txt" || $0.name.contains("\t") })
+        #expect(listed.contains { $0.name == "readme.txt" })
+        // Below the folder the listing fails (what is left of the name is no folder), or stays inside it.
+        let tree = (try? SFTP.listTree(.remote(host: SFTP.loopbackHost, path: s.root.appendingPathComponent("shared").path))) ?? []
+        #expect(tree.allSatisfy { $0.url.remotePath.hasPrefix(s.root.appendingPathComponent("shared").path + "/") })
+
+        // F8 on the folder cannot reach the file elsewhere, whatever becomes of the folder.
+        _ = Transfers.delete([remote])
+        #expect(s.read("elsewhere/victim.txt") == "precious")
     }
 }
