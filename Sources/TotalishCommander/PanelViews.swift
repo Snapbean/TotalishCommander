@@ -152,6 +152,8 @@ final class PanelHeaderView: NSView {
         super.init(frame: frame)
         label.font = Theme.boldFont
         label.lineBreakMode = .byTruncatingHead
+        // A long path is cut at its head; it must not widen the window past the screen.
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         NSLayoutConstraint.activate([
