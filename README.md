@@ -160,21 +160,32 @@ ignored and taken literally (no regular expression); left empty, the name alone 
 found too. Names starting with a dot, and what is inside folders so named, are searched only while hidden
 files are shown (⌘⇧.). Return in a field, or Search, starts; the list fills while the search runs, and
 ⌘. or Stop ends it, keeping what was found. Return or a double click on a result closes the window and
-shows the file in the active panel, in its folder with the cursor on it. Esc closes the window, which
-stops the search; the results are still there at the next ⌥F7, until you search again. The window is not
-modal: the panels stay usable while it is open. Inside an archive there is no search.
+shows the file in the active panel, in its folder with the cursor on it; a quick filter there is cleared,
+and hidden files are switched on if the file is one. Esc closes the window, which stops the search, and
+so does quitting; the results are still there at the next ⌥F7, until you search again. The window is not
+modal: click a panel to work there while it is open. While the find window has the keyboard, the panel
+commands and their keys (F3 to F8 and the others) are switched off, so they can't act on the panel behind
+it; ⌥F7, ⌘⇧F and ⌘. work. Inside an archive there is no search.
+
+An umlaut or accent in the name or the text is found whether the file has it as one character or as a
+letter with a combining mark (macOS writes names the second way; git, zip files and Linux the first), and
+in upper or lower case wherever the machine has a UTF-8 locale. A line break pasted into the text is
+dropped.
 
 The search is done by `find`, with `grep` for the text, on this Mac and over `ssh` on a remote machine,
-which needs a POSIX-like shell and those two tools. Symbolic links are not followed. Folders that may not
-be read are left out, and the first complaint is shown next to the count. A file with a line break or
-another control character in its name is not listed. The list holds up to 100 000 files; a search that
-finds more stops there.
+which needs `sh` and those two tools: GNU, BSD (macOS) or BusyBox. With a BusyBox `grep` a text search
+asks about each file by itself and is slow. Symbolic links are not followed. Folders that may not be read
+are left out, and the first complaint of `find` or `grep` is shown next to the count. A file with a line
+break or another control character in its name is not listed. The list holds up to 100 000 files; a search
+that finds more stops there. A search stopped on a remote machine may go on there for a moment: `find` only
+notices that nobody listens when it next reports a file.
 
 ⌘⇧F (Commands → Feed Results to Panel, or the button in the find window) puts what was found so far into
-the active panel in place of a folder: the path line says `Found in <folder>`, and each file is listed with
-its path below that folder. The entries are the files themselves, so marking, the quick filter, sorting,
-Space on a folder, Return, F3, F4, F5, F6, ⇧F6 and F8 work as in a folder. `..` or Backspace leads back to
-the folder that was searched. ⌘R, and every command that changes files, looks the files up again: one
+the active panel in place of a folder: the path line and the tab say `Found in <folder>`, and each file is
+listed with its path below that folder. The entries are the files themselves, so marking, the quick filter,
+sorting, Space on a folder, Return, F3, F4, F5, F6, ⇧F6 and F8 work as in a folder. Patterns and the quick
+filter go by the file's name, not by the folder shown in front of it, and ⇧F6 renames the file where it
+is. `..` or Backspace leads back to the folder that was searched. ⌘R, and every command that changes files, looks the files up again: one
 that was deleted, moved or renamed is no longer listed, and nothing new is added, as the search is not run
 again. Copying or moving several files with the same name from different folders puts them into one target
 folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M and
@@ -267,7 +278,7 @@ shell over `ssh`), in the active panel's folder. Both panels refresh when it fin
 (up to 1 MB), and a failing exit status, are shown in a dialog. Commands get no terminal and no input, so use
 F9 for anything interactive. ⌘. or quitting the app terminates a running command; something a local command
 started in the background (`server &`) keeps running after the command line is done. Remote machines need a
-POSIX-like shell (sh, bash, zsh, fish).
+POSIX-like shell (sh, bash, zsh, fish). Umlauts and accents in a command reach the shell as you typed them.
 
 ## Remote machines (Tailscale)
 
@@ -302,7 +313,7 @@ and Windows (OpenSSH Server).
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.
 - Find files (⌥F7) runs `find` and `grep` on the machine over `ssh`; feeding the results to a panel lists
-  them with one SFTP round trip. Needs a POSIX-like shell there, so not Windows.
+  them with one SFTP round trip. Needs `sh` there, so not Windows.
 - Remote tabs aren't restored at launch.
 
 Remote integration test (opt-in, works in a scratch folder under `/tmp`):

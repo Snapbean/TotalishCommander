@@ -351,7 +351,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         guard let newName = Dialogs.prompt(title: "Rename \"\(item.name)\" to:", value: item.name,
                                            selection: NSRange(location: 0, length: baseLength), confirm: "Rename"),
               newName != item.name, !newName.isEmpty else { return }
-        let target = Location.parse(newName, relativeTo: active.directory)
+        // In search results the new name is read in the folder the file is in, not the one that was searched.
+        let folder = active.directory.isSearch ? item.url.parentDirectory ?? active.directory : active.directory
+        let target = Location.parse(newName, relativeTo: folder)
         let focus = target.parentDirectory == active.directory ? target.lastPathComponent : nil
         run("Renaming \"\(item.name)\" …", focus: focus) {
             do {
@@ -702,6 +704,8 @@ extension MainWindowController {
 /// The one place where menu items are disabled or checked; every feature adds its case here.
 extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        // While the find window has the keyboard, the keys of the panel commands don't reach the panel behind it.
+        if finder.hasKeyboard, !isFindCommand(menuItem.action) { return false }
         switch menuItem.action {
         case #selector(clearFilter(_:)):
             // Clear Filter needs a filter (or its field, while one is being typed).

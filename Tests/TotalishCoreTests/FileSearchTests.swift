@@ -8,32 +8,39 @@ private let awkwardNames = [
     "-dash.txt", "sub dir/deep er/in side.txt", "sub dir/other.md",
 ]
 
+/// "Grösse" with its ö as one scalar (NFC, what a keyboard, git, unzip and Linux produce) and as an o
+/// followed by a combining mark (NFD, what Foundation hands to the file system).
+private let composed = "Gr\u{F6}sse", decomposed = "Gro\u{308}sse"
+
 /// What `search` finds, as sorted paths below its root.
 private func find(_ search: FileSearch) throws -> [String] {
     var found: [URL] = []
     try search.run { found += $0 }
-    let prefix = search.root.path + "/"
-    return found.map { String($0.path.dropFirst(prefix.count)) }.sorted()
+    let prefix = search.root.remotePath + "/"
+    return found.map { String($0.remotePath.dropFirst(prefix.count)) }.sorted()
 }
 
-/// The shells a remote machine may run the command line with; fish only where it is installed.
-private let shells = ["/bin/sh", "/bin/bash", "/bin/zsh", "/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"]
-    .filter { FileManager.default.isExecutableFile(atPath: $0) }
-
-/// The search's command line for a remote machine, run by `shell` the way sshd runs it.
-private func find(_ search: FileSearch, through shell: String, from elsewhere: URL) throws -> [String] {
+/// Runs a search script in `folder` and returns the paths it prints, sorted.
+private func paths(printedBy script: String, in folder: URL) throws -> [String] {
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: shell)
-    process.arguments = ["-c", Shell.remoteCommand(search.command, in: search.root.path)]
-    process.currentDirectoryURL = elsewhere
     let pipe = Pipe()
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
-    try process.run()
+    process.currentDirectoryURL = folder
+    try Shell.start(process, "/bin/sh", ["-c"], last: script)
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     var output = SearchOutput()
     return output.take(data).sorted()
+}
+
+/// Creates a file whose name is exactly these bytes: Foundation would decompose it on the way.
+private func createFile(named name: String, in folder: URL, content: String = "x") throws {
+    let bytes = Array(folder.path.utf8) + [UInt8(ascii: "/")] + Array(name.utf8) + [0]
+    let file = bytes.withUnsafeBufferPointer { $0.withMemoryRebound(to: CChar.self) { fopen($0.baseAddress, "w") } }
+    let open = try #require(file)
+    fputs(content, open)
+    fclose(open)
 }
 
 private func wasPwned(_ root: URL) -> Bool {
@@ -41,20 +48,42 @@ private func wasPwned(_ root: URL) -> Bool {
     return files.contains { $0.lastPathComponent == "PWNED" }
 }
 
-@Test func buildsSearchCommandLines() {
+@Test func buildsSearchScripts() {
     let root = URL(fileURLWithPath: "/tmp")
-    #expect(FileSearch(root: root, name: "").command == "command find . -name '.?*' -prune -o -print0")
-    #expect(FileSearch(root: root, name: " ; ", includeHidden: true).command == "command find . -print0")
-    #expect(FileSearch(root: root, name: "*.JPG; My File?", includeHidden: true).command
+    func lines(_ search: FileSearch) -> [String] { search.script().split(separator: "\n").map(String.init) }
+    let locale = #"for l in C.UTF-8 en_US.UTF-8; do if [ "$(LC_ALL=$l locale charmap 2>/dev/null)" = UTF-8 ]; "#
+        + "then LC_ALL=$l; export LC_ALL; break; fi; done"
+
+    #expect(lines(FileSearch(root: root, name: "")) == [locale, "command find . -name '.?*' -prune -o -print0", "exit 0"])
+    #expect(lines(FileSearch(root: root, name: " ; ", includeHidden: true))[1] == "command find . -print0")
+    #expect(lines(FileSearch(root: root, name: "*.JPG; My File?", includeHidden: true))[1]
         == #"command find . \( -iname '*.jpg' -o -iname 'my file?' \) -print0"#)
     // Plain text may occur anywhere in the name, like in the quick filter.
-    #expect(FileSearch(root: root, name: "rep", includeHidden: true).command == #"command find . \( -iname '*rep*' \) -print0"#)
-    #expect(FileSearch(root: root, name: "*.txt", text: "it's $HOME").command
-        == #"command find . -name '.?*' -prune -o \( -iname '*.txt' \) -type f -exec grep -l -i -F -s --null -e 'it'\''s $HOME' '{}' +"#)
-    #expect(FileSearch(root: root, name: "", text: "x", includeHidden: true).command
-        == "command find . -type f -exec grep -l -i -F -s --null -e 'x' '{}' +")
+    #expect(lines(FileSearch(root: root, name: "rep", includeHidden: true))[1] == #"command find . \( -iname '*rep*' \) -print0"#)
+    // With text: grep names the files where it can end a name with a NUL byte, else find does, file by file.
+    #expect(lines(FileSearch(root: root, name: "*.txt", text: "it's $HOME")) == [
+        locale,
+        "if printf x | grep -l --null -e x >/dev/null 2>&1; then",
+        #"command find . -name '.?*' -prune -o \( -iname '*.txt' \) -type f -exec grep -l --null -i -F -s -e 'it'\''s $HOME' '{}' +"#,
+        "else",
+        #"command find . -name '.?*' -prune -o \( -iname '*.txt' \) -type f -exec grep -q -i -F -s -e 'it'\''s $HOME' '{}' ';' -print0"#,
+        "fi",
+        "exit 0",
+    ])
     // To find, `[` and `\` are special as well; in a name pattern they stand for themselves.
     #expect(FileSearch.findPattern(#"[a]*\?"#) == #"\[a]*\\?"#)
+    // A name or text with an umlaut is looked for composed and decomposed, whichever way it was typed.
+    for typed in [composed, decomposed] {
+        #expect(FileSearch.spellings(typed).map { Array($0.unicodeScalars) }
+            == [Array(composed.unicodeScalars), Array(decomposed.unicodeScalars)])
+        let script = FileSearch(root: root, name: typed + "*", text: typed, includeHidden: true).script()
+        for wanted in ["-iname 'gr\u{F6}sse*' -o -iname 'gro\u{308}sse*'", "-e 'Gr\u{F6}sse' -e 'Gro\u{308}sse'"] {
+            #expect(script.utf8.split(separator: UInt8(ascii: "\n")).contains { $0.contains(wanted.utf8) }, "\(wanted)")
+        }
+    }
+    #expect(FileSearch.spellings("plain").count == 1)
+    // A line break in the text would be several texts to grep.
+    #expect(FileSearch(root: root, name: "", text: "one\r\ntwo\nthree\r").text == "onetwothree")
 }
 
 @Test func collectsSearchOutput() {
@@ -65,11 +94,20 @@ private func wasPwned(_ root: URL) -> Bool {
     #expect(output.take(Data()) == [])
     // Not below the folder, not a path the search prints, or not a name to show: dropped.
     let bad = [".", "./", "a.txt", "/etc/passwd", "./../up.txt", "./a/../../up.txt", "./a//b", "./a/./b", "./two\nlines",
-               "./tab\there", "./bell\u{7}", "Welcome to host\n./motd.txt"]
-    #expect(output.take(Data((bad + ["./ok ü文🎉"]).joined(separator: "\0").utf8) + [0]) == ["ok ü文🎉"])
+               "./tab\there", "./bell\u{7}", "Welcome to host\n./motd.txt",
+               // A "/" and the combining mark after it are one Character; the ".." before it still leads out.
+               "./../\u{301}x", "./a/../\u{301}x", "./a/..", "./a/\u{301}/../.."]
+    #expect(output.take(Data((bad + ["./ok ü文🎉", "./..\u{301}/x", "./...", "./a/..b"]).joined(separator: "\0").utf8) + [0])
+        == ["ok ü文🎉", "..\u{301}/x", "...", "a/..b"])
     #expect(output.take(Data([0x2E, 0x2F, 0xFF, 0xFE, 0x00])) == []) // not UTF-8
     // A path cut off when the search was stopped never arrives.
     #expect(output.take(Data("./cut-off".utf8)) == [])
+
+    // The same goes for tidying a path: by byte.
+    #expect(Location.normalize("/a/../\u{301}x") == "/\u{301}x")
+    #expect(Location.normalize("/a/b/../\u{301}../c/./d//e/") == "/a/\u{301}../c/d/e")
+    #expect(Location.normalize("/../..") == "/")
+    #expect(Location.normalize("/ü文/🎉 x/..") == "/ü文")
 }
 
 @Test func findsFilesByName() throws {
@@ -128,30 +166,47 @@ private func wasPwned(_ root: URL) -> Bool {
     #expect(try search("-e") == ["option.txt"]) // not read as an option
     #expect(try search("$(touch PWNED)';touch PWNED;'`touch PWNED`") == [])
     #expect(!wasPwned(s.root))
+
+    // Where grep can't end a name with a NUL byte (BusyBox), find asks it file by file: the same files.
+    for (name, text, expected) in [("", "needle", ["a.txt", "sub dir/b 'q'.md"]), ("*.md", "NEEDLE", ["sub dir/b 'q'.md"]),
+                                   ("", "$HOME 'q' \"d\" `id` \\n", ["regex.txt"]), ("", "nowhere", [])] {
+        let script = FileSearch(root: s.root, name: name, text: text).script(probe: "false")
+        #expect(try paths(printedBy: script, in: s.root) == expected, "\(text)")
+    }
 }
 
-/// What a remote machine is sent, run by each shell it may have as its login shell.
-@Test func searchCommandLineWorksInEveryShell() throws {
+/// Umlauts: typed composed, stored either way, in upper or lower case.
+@Test func findsNamesAndTextBeyondASCII() throws {
     let s = try Sandbox()
-    let root = try s.dir("sp ace 'q' \"d\" $HOME `id` & ü文🎉")
-    let elsewhere = try s.dir("elsewhere")
-    for name in awkwardNames + [".hidden.txt"] {
-        let url = root.appendingPathComponent(name)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "the needle 'q' $HOME".write(to: url, atomically: true, encoding: .utf8)
+    // Names exactly as written here, the way git, unzip or a Linux machine leave them on the disk.
+    try createFile(named: composed + " nfc.txt", in: s.root)
+    try createFile(named: decomposed + " nfd.txt", in: s.root)
+    try createFile(named: "GR\u{D6}SSE upper.txt", in: s.root)
+    try Data("Die \(composed) stimmt\n".utf8).write(to: s.root.appendingPathComponent("content nfc.md"))
+    try Data("Die \(decomposed) stimmt\n".utf8).write(to: s.root.appendingPathComponent("content nfd.md"))
+    try Data("DIE GR\u{D6}SSE STIMMT\n".utf8).write(to: s.root.appendingPathComponent("content upper.md"))
+    try Data("Die Grosse stimmt\n".utf8).write(to: s.root.appendingPathComponent("content plain.md"))
+
+    let names = ["GRÖSSE upper.txt", "Grösse nfc.txt", "Grösse nfd.txt"], contents = ["content nfc.md", "content nfd.md", "content upper.md"]
+    for typed in [composed, decomposed, "gr\u{F6}sse", "GR\u{D6}SSE"] {
+        #expect(try find(FileSearch(root: s.root, name: typed + "*")) == names, "\(Array(typed.unicodeScalars))")
+        #expect(try find(FileSearch(root: s.root, name: "", text: typed)) == contents, "\(Array(typed.unicodeScalars))")
+        let slow = FileSearch(root: s.root, name: "*.md", text: typed).script(probe: "false")
+        #expect(try paths(printedBy: slow, in: s.root) == contents, "\(Array(typed.unicodeScalars))")
     }
-    let texts = awkwardNames.filter { $0.lowercased().hasSuffix(".txt") }.sorted()
-    for shell in shells {
-        #expect(try find(FileSearch(root: root, name: "*.txt;[draft]*"), through: shell, from: elsewhere) == texts, "\(shell)")
-        #expect(try find(FileSearch(root: root, name: "*.md", text: "Needle 'q' $HOME"), through: shell, from: elsewhere)
-            == ["sub dir/other.md"], "\(shell)")
-        #expect(try find(FileSearch(root: root, name: "*'q' \"d\" $HOME `id` & ü文🎉*;$(touch PWNED)", text: "`touch PWNED`'"),
-                         through: shell, from: elsewhere) == [], "\(shell)")
-        // The folder is gone: nothing is searched somewhere else.
-        let gone = FileSearch(root: s.root.appendingPathComponent("gone"), name: "")
-        #expect(try find(gone, through: shell, from: elsewhere) == [], "\(shell)")
-    }
-    #expect(!wasPwned(s.root))
+    #expect(try find(FileSearch(root: s.root, name: "*ö*")) == names)
+    #expect(try find(FileSearch(root: s.root, name: "", text: "文")) == [])
+}
+
+/// A command typed with an umlaut arrives as typed, not decomposed (as an argument of `Process` it would).
+@Test func commandsKeepTheirUmlauts() throws {
+    let s = try Sandbox()
+    try Data("\(composed)\n".utf8).write(to: s.root.appendingPathComponent("nfc.txt"))
+    #expect(try Shell.run("printf %s 'ö文🎉' | od -An -tx1 | tr -d ' \\n'", in: s.root).output == "c3b6e69687f09f8e89")
+    #expect(try Shell.run("grep -c 'Grösse' nfc.txt", in: s.root).output == "1\n")
+    #expect(try Shell.run("printf '%s\\n' \"two  words\" 'it'\\''s'; echo end", in: s.root).output == "two  words\nit's\nend\n")
+    let ended = try Shell.run("cat; echo done", in: s.root) // no input: the command line is not what it reads
+    #expect(ended.output == "done\n" && ended.status == 0)
 }
 
 @Test func searchReportsAndStops() throws {
@@ -165,7 +220,9 @@ private func wasPwned(_ root: URL) -> Bool {
     var count = 0
     let said = try FileSearch(root: s.root, name: "*.txt").run { count += $0.count }
     #expect(count == 3000)
-    #expect(said.contains("locked"))
+    #expect(said.hasPrefix("find:") && said.contains("locked"))
+    // Finding nothing, with or without text, is not a failure and nothing to report.
+    #expect(try FileSearch(root: s.root.appendingPathComponent("folder 1"), name: "nothing", text: "nowhere").run { _ in } == "")
     #expect(throws: (any Error).self) { try FileSearch(root: s.root.appendingPathComponent("gone"), name: "").run { _ in } }
 
     // Cancelled while results arrive: no more of them are delivered.
@@ -183,25 +240,33 @@ private func wasPwned(_ root: URL) -> Bool {
 
 @Test func listsSearchResults() throws {
     let s = try Sandbox()
-    let files = try ["b.txt", "sub dir/a 'q'.txt", "sub dir/.hidden"].map { try s.file($0, "12345") }
+    let files = try ["b.txt", "sub dir/a 'q'.txt", "sub dir/.hidden", "other/b.txt"].map { try s.file($0, "12345") }
     let folder = try s.dir("sub dir/z folder")
     let gone = s.root.appendingPathComponent("gone.txt")
     let search = FileSearch(root: s.root, name: "")
 
     let items = try FileSearch.list(files + [folder, gone], in: s.root)
-    #expect(items.map(\.name) == ["..", "sub dir/z folder", "b.txt", "sub dir/.hidden", "sub dir/a 'q'.txt"])
+    // Each entry has its own name; the folder it is in is kept beside it, for showing.
+    #expect(items.map(\.name) == ["..", "z folder", ".hidden", "a 'q'.txt", "b.txt", "b.txt"])
+    #expect(items.map(\.shownIn) == ["", "sub dir/", "sub dir/", "sub dir/", "", "other/"])
+    #expect(items.map(\.title) == ["..", "sub dir/z folder", "sub dir/.hidden", "sub dir/a 'q'.txt", "b.txt", "other/b.txt"])
     #expect(items[0].isParentLink && items[0].url == s.root)
     #expect(items[1].isDirectory && items[1].url.path == folder.path)
-    #expect(items[2].size == 5 && items[2].modified != nil && !items[2].isDirectory)
-    #expect(items[3].isHidden && !items[4].isHidden)
-    #expect(items[4].baseName == "sub dir/a 'q'" && items[4].fileExtension == "txt")
+    #expect(items[4].size == 5 && items[4].modified != nil && !items[4].isDirectory)
+    #expect(items[2].isHidden && !items[3].isHidden)
+    #expect(items[3].baseName == "a 'q'" && items[3].fileExtension == "txt")
+    // Patterns go by the file's name, not by the folder it is in.
+    #expect(items.filter(NamePattern("b*").matches).map(\.title) == ["b.txt", "other/b.txt"])
+    #expect(items.filter(NamePattern("sub", containing: true).matches).isEmpty)
     // The entries are the files themselves, as the search names them.
     #expect(search.url(for: "sub dir/a 'q'.txt").path == files[1].path)
     #expect(try FileSearch.list([], in: s.root).map(\.name) == [".."])
     // Sorted like a folder, and what was deleted since is gone from the list.
     try FileManager.default.removeItem(at: files[0])
-    let bySize = try FileSearch.list(files, in: s.root, sort: FileSortOrder(key: .name, ascending: false))
-    #expect(bySize.map(\.name) == ["..", "sub dir/a 'q'.txt", "sub dir/.hidden"])
+    let descending = try FileSearch.list(files, in: s.root, sort: FileSortOrder(key: .name, ascending: false))
+    #expect(descending.map(\.title) == ["..", "other/b.txt", "sub dir/a 'q'.txt", "sub dir/.hidden"])
+    // In a folder's own listing nothing is shown before the name.
+    #expect(try DirectoryLister.list(s.root, showHidden: true).allSatisfy { $0.shownIn.isEmpty && $0.title == $0.name })
 }
 
 @Test func searchResultsAreALocation() {
@@ -231,20 +296,91 @@ private func wasPwned(_ root: URL) -> Bool {
     #expect(saved?.tabs.map(\.path) == ["/Users/mira/My Files"])
 }
 
-/// The results of a search on a remote machine, listed with the real sftp client against a local
-/// sftp-server process instead of ssh (`SFTP.loopbackUsers`): "remote" paths are folders of the sandbox.
-@Suite final class RemoteSearchResultsTests {
+/// A search on a remote machine, without a network: the command line that ssh would carry is run by a
+/// local shell, the way sshd runs it (`Shell.loopbackShell`), and the results are listed with the real
+/// sftp client against a local sftp-server process (`SFTP.loopbackUsers`). "Remote" paths are folders
+/// of the sandbox. One at a time: the stand-in shell is the same for everyone.
+@Suite(.serialized) final class RemoteSearchTests {
+    /// The shells a remote machine may have as its login shell; fish only where it is installed.
+    private static let shells = ["/bin/sh", "/bin/bash", "/bin/zsh", "/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"]
+        .filter { FileManager.default.isExecutableFile(atPath: $0) }
+
     init() {
         SFTP.loopbackUsers.withLock { $0 += 1 }
     }
 
     deinit {
         SFTP.loopbackUsers.withLock { $0 -= 1 }
+        Shell.loopbackShell.withLock { $0 = nil }
+    }
+
+    private func remote(_ url: URL) -> URL { .remote(host: SFTP.loopbackHost, path: url.path) }
+
+    @Test func searchesARemoteFolderThroughEveryShell() throws {
+        let s = try Sandbox()
+        let folder = try s.dir("sp ace 'q' \"d\" $HOME `id` & ü文🎉")
+        for name in awkwardNames + [".hidden.txt"] {
+            let url = folder.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "the needle 'q' $HOME".write(to: url, atomically: true, encoding: .utf8)
+        }
+        try createFile(named: composed + " nfc.md", in: folder, content: "Die \(composed) stimmt")
+        let root = remote(folder)
+        let texts = awkwardNames.filter { $0.lowercased().hasSuffix(".txt") }.sorted()
+
+        #expect(!Self.shells.isEmpty)
+        for shell in Self.shells {
+            Shell.loopbackShell.withLock { $0 = shell }
+            #expect(try find(FileSearch(root: root, name: "*.txt;[draft]*")) == texts, "\(shell)")
+            #expect(try find(FileSearch(root: root, name: "*.txt", includeHidden: true)) == ([".hidden.txt"] + texts).sorted(), "\(shell)")
+            #expect(try find(FileSearch(root: root, name: "*.md", text: "Needle 'q' $HOME")) == ["sub dir/other.md"], "\(shell)")
+            // Beyond ASCII: the needle and the name arrive as they were typed, in either case.
+            #expect(try find(FileSearch(root: root, name: "", text: "GR\u{D6}SSE")) == ["Grösse nfc.md"], "\(shell)")
+            #expect(try find(FileSearch(root: root, name: "gr\u{F6}sse*")) == ["Grösse nfc.md"], "\(shell)")
+            #expect(try find(FileSearch(root: root, name: "*ü文🎉*")) == ["sp ace 'q' \"d\" $HOME `id` & ü文🎉.txt"], "\(shell)")
+            #expect(try find(FileSearch(root: root, name: "*'q' \"d\" $HOME `id` & ü文🎉*;$(touch PWNED)", text: "`touch PWNED`'")) == [],
+                    "\(shell)")
+            // The folder is gone: nothing is searched somewhere else, and the search says so.
+            #expect(throws: SFTPError.self, "\(shell)") { try find(FileSearch(root: self.remote(s.root.appendingPathComponent("gone")), name: "")) }
+            // A command for the command bar travels the same way.
+            let typed = try Shell.run("printf %s 'ö' | od -An -tx1 | tr -d ' \\n'; ls -d sub*", in: root).output
+            #expect(typed.hasSuffix("c3b6sub dir\n"), "\(shell)") // a shell may say things of its own first
+
+            // Found there, listed here.
+            var found: [URL] = []
+            try FileSearch(root: root, name: "other*;grösse*;deep*").run { found += $0 }
+            let items = try FileSearch.list(found + [root.child("gone.txt")], in: root)
+            #expect(items.map(\.title) == ["..", "sub dir/deep er", "Grösse nfc.md", "sub dir/other.md"], "\(shell)")
+            #expect(items.map(\.name) == ["..", "deep er", "Grösse nfc.md", "other.md"], "\(shell)")
+            #expect(items.first?.url == root && items.last?.size == 20 && items[1].isDirectory, "\(shell)")
+        }
+        #expect(!wasPwned(s.root))
+    }
+
+    /// What a shell says for itself when it starts is not a complaint of the search.
+    @Test func ignoresWhatTheLoginShellSays() throws {
+        let s = try Sandbox()
+        try s.file("data/a.txt")
+        _ = try s.dir("data/locked")
+        let locked = s.root.appendingPathComponent("data/locked").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked) }
+        let noisy = try s.file("noisy-shell", "#!/bin/sh\necho 'warning: something in your config is deprecated' >&2\nexec /bin/sh \"$@\"\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: noisy.path)
+        Shell.loopbackShell.withLock { $0 = noisy.path }
+
+        let root = remote(s.root.appendingPathComponent("data"))
+        var found: [URL] = []
+        #expect(try FileSearch(root: remote(s.root.appendingPathComponent("data/a.txt").deletingLastPathComponent()), name: "a*")
+            .run { found += $0 } .contains("deprecated") == false)
+        #expect(found.map(\.lastPathComponent) == ["a.txt"])
+        let said = try FileSearch(root: root, name: "").run { _ in }
+        #expect(said.hasPrefix("find:") && said.contains("locked") && !said.contains("deprecated"))
     }
 
     @Test func listsRemoteSearchResults() throws {
         let s = try Sandbox()
-        let root = URL.remote(host: SFTP.loopbackHost, path: s.root.path)
+        let root = remote(s.root)
         try s.file("b.txt", "12345")
         try s.file("sub dir/a 'q' \"d\" $HOME ü文🎉.txt", "123")
         try s.file("sub dir/not found.txt")
@@ -256,12 +392,12 @@ private func wasPwned(_ root: URL) -> Bool {
         let found = (names + ["gone/x.txt", "gone.txt"]).map(search.url(for:))
 
         let items = try FileSearch.list(found, in: root)
-        #expect(items.map(\.name) == ["..", "sub dir/z folder", "b.txt", "sub dir/a 'q' \"d\" $HOME ü文🎉.txt"])
+        #expect(items.map(\.title) == ["..", "sub dir/z folder", "sub dir/a 'q' \"d\" $HOME ü文🎉.txt", "b.txt"])
         try #require(items.count == 4)
         #expect(items[0].isParentLink && items[0].url == root)
-        #expect(items[1].isDirectory && items[1].url == found[2])
-        #expect(items[2].size == 5 && items[2].url == found[0] && items[2].modified != nil)
-        #expect(items[3].size == 3 && items[3].url == found[1])
+        #expect(items[1].isDirectory && items[1].url == found[2] && items[1].name == "z folder")
+        #expect(items[3].size == 5 && items[3].url == found[0] && items[3].modified != nil && items[3].shownIn.isEmpty)
+        #expect(items[2].size == 3 && items[2].url == found[1] && items[2].shownIn == "sub dir/")
         #expect(try FileSearch.list([], in: root).map(\.name) == [".."])
     }
 }
@@ -280,24 +416,26 @@ func remoteFindFiles() throws {
     try SFTP.upload(file: try s.file("a", "The Needle 'q' $HOME\n"), to: root.child(awkward))
     try SFTP.upload(file: try s.file("b", "needle\n"), to: root.child(".hidden/b.txt"))
     try SFTP.upload(file: try s.file("c", "nothing\n"), to: root.child("Other.TXT"))
+    try SFTP.upload(file: try s.file("d", "Die \(composed) stimmt\n"), to: root.child(composed + ".md")) // sftp sends the name as it is
 
     func search(_ name: String, text: String = "", hidden: Bool = false) throws -> [String] {
-        var found: [URL] = []
-        try FileSearch(root: root, name: name, text: text, includeHidden: hidden).run { found += $0 }
-        return found.map { String($0.remotePath.dropFirst(root.remotePath.count + 1)) }.sorted()
+        try find(FileSearch(root: root, name: name, text: text, includeHidden: hidden))
     }
     #expect(try search("*.txt") == ["Other.TXT", awkward])
     #expect(try search("*.txt", hidden: true) == [".hidden/b.txt", "Other.TXT", awkward])
     #expect(try search("[draft]*;sub") == ["sub dir", awkward])
     #expect(try search("", text: "needle 'q' $home") == [awkward])
     #expect(try search("*.txt", text: "NEEDLE", hidden: true) == [".hidden/b.txt", awkward])
+    #expect(try search("GR\u{D6}SSE*") == ["Grösse.md"])
+    #expect(try search("", text: "gr\u{F6}sse") == ["Grösse.md"])
     #expect(try search("$(touch PWNED)", text: "`touch PWNED`'") == [])
     #expect(try search("PWNED", hidden: true) == [])
 
     let items = try FileSearch.list(["Other.TXT", awkward, "sub dir", "gone.txt"].map(FileSearch(root: root, name: "").url(for:)), in: root)
-    #expect(items.map(\.name) == ["..", "sub dir", "Other.TXT", awkward])
-    #expect(items[2].size == 8 && items[3].size == 21)
+    #expect(items.map(\.title) == ["..", "sub dir", "sub dir/[draft] it's \"x\" $HOME.txt", "Other.TXT"])
+    #expect(items[3].size == 8 && items[2].size == 21)
 
+    #expect(throws: SFTPError.self) { try FileSearch(root: root.child("gone"), name: "").run { _ in } }
     #expect(throws: SFTPError.self) { try FileSearch(root: .remote(host: "no-such-host-tc.invalid", path: "/"), name: "").run { _ in } }
     let cancelled = TransferProgress()
     cancelled.cancel()

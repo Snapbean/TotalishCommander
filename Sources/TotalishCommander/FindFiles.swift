@@ -16,6 +16,10 @@ extension MainWindowController {
     private func goTo(found file: URL) {
         guard let folder = file.parentDirectory else { return }
         finder.close()
+        // The file is to be seen: a quick filter may hide it where the tab stays in its folder, and a name
+        // with a dot in front needs the hidden files shown.
+        if !TabRules.opensNewTab(locked: active.isLocked, from: active.directory, to: folder) { active.clearFilter() }
+        if file.lastPathComponent.hasPrefix("."), !active.showHidden { toggleHidden(nil) }
         active.navigate(to: folder, focus: file.lastPathComponent)
         window?.makeFirstResponder(active.table) // a locked tab has opened a new one, which is the active one now
     }
@@ -36,6 +40,12 @@ extension MainWindowController {
 
     var isSearching: Bool { finder.isSearching }
     var hasSearchResults: Bool { !finder.results.isEmpty }
+
+    /// The commands that work while the find window has the keyboard. The others act on a panel, which
+    /// is then behind that window: their menu items, and with them their keys, are switched off meanwhile.
+    func isFindCommand(_ action: Selector?) -> Bool {
+        [#selector(findFiles(_:)), #selector(feedResultsToPanel(_:)), #selector(cancelTransfer(_:))].contains(action)
+    }
 
     /// ⌘. goes to a running search first; false when there is none.
     func cancelSearch() -> Bool { finder.stop() }
@@ -162,9 +172,15 @@ final class FindFiles: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSW
         window.setFrameAutosaveName("FindFiles")
         if !window.setFrameUsingName("FindFiles") { window.center() }
         update()
+        // Quitting ends a search, so no find is left behind.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.stop() }
+        }
     }
 
     var isSearching: Bool { running != nil }
+    var hasKeyboard: Bool { window.isKeyWindow }
 
     /// Brings the window up for a search below `root`. A search that is still running goes on.
     func show(for root: URL, includeHidden: Bool) {
@@ -264,6 +280,7 @@ final class FindFiles: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSW
         // The path below the folder that was searched.
         let path = results[row].remotePath, base = searched?.remotePath ?? ""
         cell.textField?.stringValue = String(path.dropFirst(base.hasSuffix("/") ? base.count : base.count + 1))
+        cell.toolTip = cell.textField?.stringValue
         return cell
     }
 

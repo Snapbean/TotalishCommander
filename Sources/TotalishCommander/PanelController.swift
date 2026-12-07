@@ -308,7 +308,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
         header.label.stringValue = directory.displayPath
         table.reloadData()
-        let row = focus.flatMap { name in items.firstIndex { $0.name == name } } ?? 0
+        let row = focus.flatMap { name in items.firstIndex { $0.title == name } } ?? 0
         table.moveCursor(to: row)
         updateStatus()
         if changed { delegate?.panelDidChangeDirectory(self) }
@@ -325,7 +325,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard !isLoadingRemote else { return }
         // The automatic refresh leaves search results on a remote machine alone, like its folders.
         if keepSizes, directory.isSearch, directory.searchRoot.isRemote { return }
-        let name = focus ?? cursorItem?.name
+        let name = focus ?? cursorItem?.title
         if directory.isRemote || directory.isArchive || directory.isSearch {
             navigate(to: directory, focus: name, keepSizes: keepSizes)
             return
@@ -354,11 +354,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard order != sortOrder else { return }
         sortOrder = order
         delegate?.panelDidChangeSort(self)
-        let cursorName = cursorItem?.name
+        let cursorName = cursorItem?.title
         allItems = order.sorted(allItems, folderSizes: folderSizes)
         items = visible(allItems)
         table.reloadData()
-        table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0)
+        table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.title == name } } ?? 0)
     }
 
     func clearMarks() {
@@ -412,12 +412,12 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// Narrows the rows to the names containing `text` (or matching it, when it has wildcards). ".." always stays.
     func setFilter(_ text: String) {
         filter = text
-        let cursorName = cursorItem.flatMap { $0.isParentLink ? nil : $0.name }
+        let cursorName = cursorItem.flatMap { $0.isParentLink ? nil : $0.title }
         items = visible(allItems)
         table.reloadData()
         // Stay on the same file; from ".." or a file the filter hid, go to the first match.
         let firstMatch = isFiltering && items.count > 1 && items[0].isParentLink ? 1 : 0
-        table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? firstMatch)
+        table.moveCursor(to: cursorName.flatMap { name in items.firstIndex { $0.title == name } } ?? firstMatch)
         updateStatus()
         // The same row may now hold another file, which the table doesn't report as a cursor move.
         delegate?.panelCursorDidMove(self)
@@ -584,11 +584,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         if sorted == allItems {
             redrawRows()
         } else {
-            let (cursorName, cursorRow) = (cursorItem?.name, table.selectedRow)
+            let (cursorName, cursorRow) = (cursorItem?.title, table.selectedRow)
             allItems = sorted
             items = visible(allItems)
             table.reloadData()
-            let row = cursorName.flatMap { name in items.firstIndex { $0.name == name } } ?? 0
+            let row = cursorName.flatMap { name in items.firstIndex { $0.title == name } } ?? 0
             if row == cursorRow {
                 table.selectRowIndexes([row], byExtendingSelection: false)
             } else {
@@ -654,7 +654,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
                 tf.stringValue = ".."
                 cell.imageView?.image = NSImage(systemSymbolName: "arrow.turn.left.up", accessibilityDescription: "Parent")
             } else {
-                tf.stringValue = item.isDirectory ? item.name : item.baseName
+                tf.stringValue = item.shownIn + (item.isDirectory ? item.name : item.baseName) // search results: with the folder
                 cell.imageView?.image = Self.icon(for: item)
                 if item.isDirectory { tf.font = Theme.boldFont }
             }

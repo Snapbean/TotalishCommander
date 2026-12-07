@@ -198,6 +198,7 @@ final class PanelSide: NSViewController {
     }
 
     private static func title(_ directory: URL) -> String {
+        if directory.isSearch { return "Found in \(title(directory.searchRoot))" }
         let name = directory.lastPathComponent.isEmpty ? "/" : directory.lastPathComponent
         return directory.isRemote ? "\(directory.host ?? ""):\(name)" : name
     }

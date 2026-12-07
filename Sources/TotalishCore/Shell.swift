@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// What a command printed (stdout and stderr together) and its exit status.
 public struct ShellOutput: Sendable {
@@ -43,23 +44,46 @@ public enum Shell {
         getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_shell) } ?? "/bin/zsh"
     }
 
+    /// Test seam, nil unless a test sets it (the app never does): the shell that then stands in for the
+    /// login shell of `SFTP.loopbackHost`, so the remote command lines can be run without a network,
+    /// the way sshd runs them.
+    static let loopbackShell = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    /// The program that runs a command line on `host` when that is added as its last argument.
+    static func remote(_ host: String) -> (executable: String, arguments: [String]) {
+        if host == SFTP.loopbackHost, let shell = loopbackShell.withLock({ $0 }) { return (shell, ["-c"]) }
+        return ("/usr/bin/ssh", SFTP.sshOptions + ["--", host]) // "--": a host is never read as an option
+    }
+
+    /// Starts `executable` with `arguments` and `text` as one more argument, which arrives byte for byte.
+    /// `Process` alone can't do that: it hands arguments over in file-system representation, where "ö"
+    /// becomes "o" and a combining mark, and a command would then look for other text and other names
+    /// than were typed. So `/bin/sh` is started instead, reads `text` from its input and replaces itself
+    /// with `executable`, which is left with an input that has ended. `arguments` must be plain ASCII.
+    static func start(_ process: Process, _ executable: String, _ arguments: [String], last text: String) throws {
+        let input = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", #"exec "$@" "$(cat)""#, "sh", executable] + arguments
+        process.standardInput = input
+        try process.run()
+        try? input.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+        try? input.fileHandleForWriting.close()
+    }
+
     /// Runs `command` in `directory` and waits for it. Blocks: call it off the main thread.
     /// The command gets no terminal and no input. Cancelling `progress` terminates it.
     public static func run(_ command: String, in directory: URL, progress: TransferProgress? = nil) throws -> ShellOutput {
         let process = Process()
-        if directory.isRemote {
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-            process.arguments = SFTP.sshOptions + ["--", directory.host!, remoteCommand(command, in: directory.remotePath)]
-        } else {
-            process.executableURL = URL(fileURLWithPath: loginShell)
-            process.arguments = ["-l", "-c", command]
-            process.currentDirectoryURL = directory
-        }
         let pipe = Pipe()
-        process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = pipe
-        try process.run()
+        if directory.isRemote {
+            let remote = remote(directory.host!)
+            try start(process, remote.executable, remote.arguments, last: remoteCommand(command, in: directory.remotePath))
+        } else {
+            process.currentDirectoryURL = directory
+            try start(process, loginShell, ["-l", "-c"], last: command)
+        }
         // The process leads its own process group, so this also ends what the command started.
         progress?.onInterrupt { kill(-process.processIdentifier, SIGTERM) }
         defer { progress?.onInterrupt(nil) }

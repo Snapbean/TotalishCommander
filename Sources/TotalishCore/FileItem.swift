@@ -14,10 +14,17 @@ public struct FileItem: Equatable, Sendable {
     /// `modified` is known to the day only: SFTP listings show no time for files older than half a year
     /// or dated after this Mac's clock.
     public let isDateOnly: Bool
+    /// In a list of files from several folders (search results): the folder the file is in, as a path
+    /// below the folder that was searched, ending in "/". Empty in a folder's listing.
+    public let shownIn: String
+
+    /// What the entry is called in its list: its name, after the folder it is shown in.
+    public var title: String { shownIn + name }
 
     public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?,
-                isParentLink: Bool = false, isSymlink: Bool = false, isDateOnly: Bool = false) {
+                isParentLink: Bool = false, isSymlink: Bool = false, isDateOnly: Bool = false, shownIn: String = "") {
         self.isDateOnly = isDateOnly
+        self.shownIn = shownIn
         self.url = url
         self.name = name
         self.isDirectory = isDirectory

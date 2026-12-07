@@ -119,16 +119,18 @@ public enum Location {
         return base.appendingPathComponent(expanded).standardizedFileURL
     }
 
-    /// Collapses "." and ".." without touching the file system.
+    /// Collapses "." and ".." without touching the file system. By byte, as a file system reads a path:
+    /// a "/" and a combining mark after it are one Character, yet the "/" still separates.
     static func normalize(_ path: String) -> String {
-        var parts: [Substring] = []
-        for part in path.split(separator: "/") {
-            switch part {
-            case ".": continue
-            case "..": if !parts.isEmpty { parts.removeLast() }
-            default: parts.append(part)
+        var parts: [Substring.UTF8View] = []
+        for part in path.utf8.split(separator: UInt8(ascii: "/")) {
+            if part.elementsEqual(".".utf8) { continue }
+            if part.elementsEqual("..".utf8) {
+                if !parts.isEmpty { parts.removeLast() }
+            } else {
+                parts.append(part)
             }
         }
-        return "/" + parts.joined(separator: "/")
+        return "/" + parts.map { String(Substring($0)) }.joined(separator: "/")
     }
 }
