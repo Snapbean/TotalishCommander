@@ -31,7 +31,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | typing letters | Jump to file by name |
 | F3 | Quick Look the file under the cursor (follows the cursor; F3/Esc closes). Inside an archive the preview does not follow by itself: F3 shows the file the cursor is on, Esc closes |
 | F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
-| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per panel |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per tab |
 | F5 | Copy marked files (or file under cursor) to the other panel |
 | ⌥F5 | Pack marked files (or file under cursor) into a new zip archive in the other panel |
 | F6 | Move to the other panel |
@@ -52,6 +52,10 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⇧F9 | Command bar: type a command, Return runs it in the active panel's folder, Esc goes back to the panel |
 | ⇧F2 | Compare the two panels: marks what the other panel lacks or has in an older or different version |
 | ⌃S | Synchronize the two panels' folders, after a preview of every copy |
+| ⌘T | New tab in the active panel, showing the same folder |
+| ⌘W | Close the tab (the last tab of a panel stays) |
+| ⌃Tab / ⌃⇧Tab | Next / previous tab |
+| ⌘L | Lock / unlock the tab: a locked tab keeps its folder, going elsewhere opens a new tab |
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for each existing
 file you choose Overwrite, Overwrite if Newer (only when the source was modified later), Skip,
@@ -69,6 +73,26 @@ writing is removed, finished files stay.
 Files you change while a transfer is paused or queued are not lost: a local file that changed while it
 was being copied is not kept at the target but reported, and a move deletes only the files that are still
 as they were copied; the others stay in the source and are listed when the transfer ends.
+
+Each panel has tabs (menu Tabs). ⌘T opens the folder you are in once more, in a new tab right of the
+current one, with the cursor on the same file and the same sort order; from there the tab goes its own
+way. Every tab keeps its own folder, cursor, marks, sort order, quick filter and folder sizes; coming
+back to a tab on this Mac also shows what changed in its folder meanwhile. ⌃Tab / ⌃⇧Tab go to the next /
+previous tab, ⌘W closes the tab, and a panel always keeps its last one. The tabs appear in a strip above
+the panel as soon as there are two: click a tab to show it, its × to close it, + for a new one. A panel
+with a single tab shows no strip. Commands work on the tab that is shown: F5 / F6 go to the other panel's
+shown tab, ⇧F2 and ⌃S compare the two shown tabs.
+
+⌘L locks a tab to its folder, shown by a lock in the strip (which then also appears for a single tab).
+Whatever would change the folder of a locked tab, Return on a folder or an archive, Backspace, ⌘⇧G,
+⌥F1 / ⌥F2, ⌘⇧H, ⌘= from the other panel, opens that folder in a new tab right of it instead, and the
+locked tab stays as it is. ⌘L again unlocks it. A locked tab whose folder is deleted is unlocked and
+moves to the nearest folder that still exists, like any other tab.
+
+Tabs are restored at launch with their folder, sort order and lock, and the tab that was shown; cursor
+and marks are not. Only folders on this Mac are restored: a tab on a remote machine is left out, a tab
+inside an archive comes back as the folder the archive is in, and a tab whose folder no longer exists
+is dropped. A panel whose tabs are all remote comes back as it was when it last had a local one.
 
 Return on an archive (`.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz`, `.tar.xz` / `.txz`, `.7z`)
 opens it like a folder, nested folders included; the path line shows where you are inside it, and
@@ -235,7 +259,7 @@ and Windows (OpenSSH Server).
   Needs a POSIX-like shell and `du` there; on a machine without them (Windows) you get a message instead of a size.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.
-- Remote panels aren't restored at launch.
+- Remote tabs aren't restored at launch.
 
 Remote integration test (opt-in, works in a scratch folder under `/tmp`):
 `TC_REMOTE_TEST_HOST=workserver swift test --filter remoteRoundTrip`

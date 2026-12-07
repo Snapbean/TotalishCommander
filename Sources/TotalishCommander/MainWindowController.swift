@@ -2,9 +2,13 @@ import AppKit
 import TotalishCore
 
 final class MainWindowController: NSWindowController, NSWindowDelegate, PanelControllerDelegate {
-    let left: PanelController
-    let right: PanelController
-    private(set) var active: PanelController
+    /// Each side has tabs; `left` and `right` are the ones shown.
+    let leftSide: PanelSide
+    let rightSide: PanelSide
+    private(set) var activeSide: PanelSide
+    var left: PanelController { leftSide.current }
+    var right: PanelController { rightSide.current }
+    var active: PanelController { activeSide.current }
     var inactive: PanelController { active === left ? right : left }
     /// Descriptions of running background work; the newest one is shown in the title bar.
     private var activities: [(id: UUID, text: String)] = []
@@ -34,24 +38,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         .appendingPathComponent("TotalishCommander/visited-folders.txt")
 
     private enum Keys {
-        static let left = "leftPath", right = "rightPath", hidden = "showHidden"
-        static let leftSort = "leftSort", rightSort = "rightSort"
+        static let hidden = "showHidden"
     }
 
     init() {
         let defaults = UserDefaults.standard
-        func restored(_ key: String, _ fallback: URL) -> URL {
-            guard let path = defaults.string(forKey: key), FileManager.default.fileExists(atPath: path) else { return fallback }
-            return URL(fileURLWithPath: path)
-        }
-        func restoredSort(_ key: String) -> FileSortOrder {
-            defaults.string(forKey: key).flatMap(FileSortOrder.init(storageValue:)) ?? .default
-        }
         let home = FileManager.default.homeDirectoryForCurrentUser
-        left = PanelController(directory: restored(Keys.left, home), sortOrder: restoredSort(Keys.leftSort))
-        right = PanelController(directory: restored(Keys.right, home.appendingPathComponent("Downloads")),
-                                sortOrder: restoredSort(Keys.rightSort))
-        active = left
+        leftSide = PanelSide(Self.restoredTabs(left: true, fallback: home))
+        rightSide = PanelSide(Self.restoredTabs(left: false, fallback: home.appendingPathComponent("Downloads")))
+        activeSide = leftSide
 
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -66,11 +61,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         window.delegate = self
 
         let showHidden = defaults.bool(forKey: Keys.hidden)
-        for panel in [left, right] {
+        for panel in leftSide.tabs + rightSide.tabs {
             panel.delegate = self
             panel.showHidden = showHidden
         }
         buildLayout(in: window)
+        for side in [leftSide, rightSide] { side.onChange = { [weak self] in self?.saveTabs() } }
     }
 
     /// Lists both panels. Called after the window is visible, since listing may trigger a macOS privacy prompt.
@@ -85,7 +81,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     required init?(coder: NSCoder) { fatalError() }
 
     private func buildLayout(in window: NSWindow) {
-        let split = NSStackView(views: [left.view, right.view])
+        let split = NSStackView(views: [leftSide.view, rightSide.view])
         split.orientation = .horizontal
         split.distribution = .fillEqually
         split.spacing = 8
@@ -128,9 +124,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     private func setActive(_ panel: PanelController) {
-        active = panel
-        left.isActive = panel === left
-        right.isActive = panel === right
+        activeSide = side(of: panel)
+        leftSide.isActive = activeSide === leftSide
+        rightSide.isActive = activeSide === rightSide
         refreshQuickLook()
     }
 
@@ -144,22 +140,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     func panelRequestsDelete(_ panel: PanelController) { deleteFiles(nil) }
 
-    func panelDidChangeSort(_ panel: PanelController) {
-        UserDefaults.standard.set(panel.sortOrder.storageValue, forKey: panel === left ? Keys.leftSort : Keys.rightSort)
-    }
+    func panelDidChangeSort(_ panel: PanelController) { saveTabs() }
 
     func panelDidChangeDirectory(_ panel: PanelController) {
+        // Only local folders are restored at launch; remote machines may be offline by then.
+        saveTabs()
+        leftSide.refresh() // the tab is named after its folder
+        rightSide.refresh()
         let dir = panel.directory
         guard !dir.isArchive else { return } // the inside of an archive is neither a visited folder nor restored
         loadHistory()
         history.add(dir.displayPath)
         saveHistory()
-        if dir.isRemote {
-            lastRemoteDirectory[dir.host!] = dir
-        } else {
-            // Only local folders are restored at launch; remote machines may be offline by then.
-            UserDefaults.standard.set(dir.path, forKey: panel === left ? Keys.left : Keys.right)
-        }
+        if dir.isRemote { lastRemoteDirectory[dir.host!] = dir }
     }
 
     /// Enter on a remote file: download a copy and open it with its default app.
@@ -420,7 +413,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     @objc func toggleHidden(_ sender: Any?) {
         let show = !left.showHidden
         UserDefaults.standard.set(show, forKey: Keys.hidden)
-        for panel in [left, right] {
+        for panel in leftSide.tabs + rightSide.tabs {
             panel.showHidden = show
             panel.reload()
         }
@@ -718,6 +711,11 @@ extension MainWindowController: NSMenuItemValidation {
             return canCompareFolders
         case #selector(packFiles(_:)):
             return !active.selectedSources.isEmpty
+        case #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)):
+            return activeSide.tabs.count > 1 // the last tab of a panel stays
+        case #selector(toggleTabLock(_:)):
+            menuItem.title = active.isLocked ? "Unlock Tab" : "Lock Tab"
+            return true
         default:
             return true
         }

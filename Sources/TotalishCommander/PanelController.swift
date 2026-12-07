@@ -11,16 +11,19 @@ protocol PanelControllerDelegate: AnyObject {
     func panelDidChangeSort(_ panel: PanelController)
     func panelCursorDidMove(_ panel: PanelController)
     func panelRequestsOpenRemoteFile(_ panel: PanelController, _ item: FileItem)
+    func panelRequestsNewTab(_ panel: PanelController, at url: URL, focus: String?)
     func beginActivity(_ description: String) -> UUID
     func endActivity(_ id: UUID)
     func showError(_ message: String)
 }
 
-/// One side of the commander: path header, file table and status line.
+/// One tab of a side of the commander: path header, file table and status line.
 final class PanelController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, FileTableViewDelegate {
     weak var delegate: PanelControllerDelegate?
 
     private(set) var directory: URL
+    /// A locked tab stays in its folder: going elsewhere opens a new tab.
+    var isLocked = false
     /// The rows shown: the listing narrowed by the quick filter.
     private(set) var items: [FileItem] = []
     /// The whole listing of `directory`, including what the quick filter hides.
@@ -151,6 +154,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         filterField.isHidden = true
         filterInset = scroll.bottomAnchor.constraint(equalTo: frame.bottomAnchor)
 
+        header.label.stringValue = directory.displayPath // until the first listing arrives
         status.font = Theme.smallFont
         status.textColor = Theme.dimText
         status.lineBreakMode = .byTruncatingTail
@@ -192,6 +196,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// Local folders load synchronously (returns false on failure); remote ones load in the background.
     @discardableResult
     func navigate(to url: URL, focus: String? = nil, keepSizes: Bool = false) -> Bool {
+        if TabRules.opensNewTab(locked: isLocked, from: directory, to: url) {
+            delegate?.panelRequestsNewTab(self, at: url, focus: focus)
+            return true
+        }
         loadGeneration += 1
         isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
         if url.isRemote || url.isArchive { // an archive is read in the background too: a big one takes a while
@@ -233,6 +241,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
                     let fm = FileManager.default
                     var folder = target.diskFolder
                     while !fm.fileExists(atPath: folder.path), folder.path != "/" { folder = folder.deletingLastPathComponent() }
+                    isLocked = false // nothing left to stay in
                     navigate(to: folder, focus: target.archiveFile.lastPathComponent)
                     guard fm.fileExists(atPath: target.archiveFile.path) else { return }
                 }
@@ -289,6 +298,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             while !FileManager.default.fileExists(atPath: url.path), url.path != "/" {
                 url = url.deletingLastPathComponent()
             }
+            isLocked = false // nothing left to stay in
             navigate(to: url)
         }
     }

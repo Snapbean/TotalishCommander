@@ -15,11 +15,11 @@ extension MainWindowController {
         active.calculateSizes(of: visibleFolders, alert: true)
     }
 
-    var isCalculatingFolderSizes: Bool { active.isSizing || inactive.isSizing }
+    var isCalculatingFolderSizes: Bool { (leftSide.tabs + rightSide.tabs).contains(where: \.isSizing) }
 
-    /// ⌘. goes to the size calculations first: stops those of both panels.
+    /// ⌘. goes to the size calculations first: stops those of both panels, in every tab.
     func cancelFolderSizes() -> Bool {
-        let cancelled = [active.cancelSizing(), inactive.cancelSizing()]
+        let cancelled = (leftSide.tabs + rightSide.tabs).map { $0.cancelSizing() }
         return cancelled.contains(true)
     }
 }

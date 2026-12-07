@@ -121,6 +121,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         go.addItem(withTitle: "Same Folder in Other Panel", action: #selector(MainWindowController.syncOtherPanel(_:)), keyEquivalent: "=")
         main.addItem(submenu: go, title: "Go")
 
+        // Tabs of the active panel. Close, Next and Previous are disabled while it has a single tab.
+        let tabs = NSMenu(title: "Tabs")
+        tabs.addItem(withTitle: "New Tab", action: #selector(MainWindowController.newTab(_:)), keyEquivalent: "t")
+        tabs.addItem(withTitle: "Close Tab", action: #selector(MainWindowController.closeTab(_:)), keyEquivalent: "w")
+        tabs.addItem(withTitle: "Next Tab", action: #selector(MainWindowController.nextTab(_:)), keyEquivalent: "\t")
+            .keyEquivalentModifierMask = .control
+        tabs.addItem(withTitle: "Previous Tab", action: #selector(MainWindowController.previousTab(_:)), keyEquivalent: "\t")
+            .keyEquivalentModifierMask = [.control, .shift]
+        // Retitled "Unlock Tab" by menu validation on a locked tab.
+        tabs.addItem(withTitle: "Lock Tab", action: #selector(MainWindowController.toggleTabLock(_:)), keyEquivalent: "l")
+        main.addItem(submenu: tabs, title: "Tabs")
+
         let commands = NSMenu(title: "Commands")
         commands.addItem(item("Open Terminal Here", #selector(MainWindowController.openTerminal(_:)), fkey: NSF9FunctionKey))
         commands.addItem(item("Run Command…", #selector(MainWindowController.focusCommandBar(_:)),
