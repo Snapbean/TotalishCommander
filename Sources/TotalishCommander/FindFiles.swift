@@ -30,12 +30,18 @@ extension MainWindowController {
         guard let root = finder.searched, !finder.results.isEmpty else { return NSSound.beep() }
         let files = finder.results
         finder.close()
-        if active.isLocked {
-            activeSide.newTab()
-            guard !active.isLocked else { return } // no tab: its folder could not be listed, and a message said so
+        feed(files, in: root)
+    }
+
+    /// Lists `files`, found below `root`, in the active tab; for a locked one in a new tab, which is there
+    /// once its folder is listed (a remote one or an archive takes a moment; one that can't be listed gets
+    /// a message and no tab).
+    func feed(_ files: [URL], in root: URL) {
+        let show = { [weak self] (tab: PanelController) in
+            tab.showResults(files, in: root)
+            self?.window?.makeFirstResponder(self?.active.table)
         }
-        active.showResults(files, in: root)
-        window?.makeFirstResponder(active.table)
+        if active.isLocked { activeSide.newTab(then: show) } else { show(active) }
     }
 
     var isSearching: Bool { finder.isSearching }
@@ -180,7 +186,9 @@ final class FindFiles: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSW
     }
 
     var isSearching: Bool { running != nil }
-    var hasKeyboard: Bool { window.isKeyWindow }
+    var hasKeyboard: Bool { keyboardInTests ?? window.isKeyWindow }
+    /// Test seam: tests show no window, so they say themselves whether this one has the keyboard.
+    var keyboardInTests: Bool?
 
     /// Brings the window up for a search below `root`. A search that is still running goes on.
     func show(for root: URL, includeHidden: Bool) {
@@ -278,8 +286,10 @@ final class FindFiles: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSW
         guard let id = tableColumn?.identifier else { return nil }
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView ?? makeCell(id)
         // The path below the folder that was searched.
-        let path = results[row].remotePath, base = searched?.remotePath ?? ""
-        cell.textField?.stringValue = String(path.dropFirst(base.hasSuffix("/") ? base.count : base.count + 1))
+        // Cut by bytes: a "/" and a combining mark that starts the name after it are one Character.
+        let path = results[row].remotePath.utf8, base = (searched?.remotePath ?? "").utf8
+        cell.textField?.stringValue = String(decoding: path.dropFirst(base.last == UInt8(ascii: "/") ? base.count : base.count + 1),
+                                             as: UTF8.self)
         cell.toolTip = cell.textField?.stringValue
         return cell
     }

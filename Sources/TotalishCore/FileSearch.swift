@@ -48,13 +48,16 @@ public struct FileSearch: Sendable {
             // The text is taken literally (-F), case ignored, in either spelling; grep keeps quiet about
             // files it may not read (-s). Where grep can end a name with a NUL byte (--null) it is handed
             // many files at once and names the ones with the text; where not, it is asked file by file,
-            // which is slow, and find prints the name.
-            let grep = "-i -F -s " + Self.spellings(text).map { "-e \(Shell.quote($0))" }.joined(separator: " ")
+            // which is slow, and find prints the name. That grep is BusyBox's, whose -F ignores case for
+            // ASCII letters only: there the text goes as a regular expression that matches just itself.
+            let spellings = Self.spellings(text)
+            let grep = "-i -F -s " + spellings.map { "-e \(Shell.quote($0))" }.joined(separator: " ")
+            let slow = "-i -s " + spellings.map { "-e \(Shell.quote(Self.basicRegex($0)))" }.joined(separator: " ")
             lines += [
                 "if \(probe) >/dev/null 2>&1; then",
                 "\(find) -type f -exec grep -l --null \(grep) \(Shell.quote("{}")) +",
                 "else",
-                "\(find) -type f -exec grep -q \(grep) \(Shell.quote("{}")) \(Shell.quote(";")) -print0",
+                "\(find) -type f -exec grep -q \(slow) \(Shell.quote("{}")) \(Shell.quote(";")) -print0",
                 "fi",
             ]
         }
@@ -67,6 +70,18 @@ public struct FileSearch: Sendable {
     static func spellings(_ text: String) -> [String] {
         let composed = text.precomposedStringWithCanonicalMapping, decomposed = text.decomposedStringWithCanonicalMapping
         return composed.unicodeScalars.elementsEqual(decomposed.unicodeScalars) ? [composed] : [composed, decomposed]
+    }
+
+    /// `text` as a basic regular expression (what grep reads without -F) that matches exactly `text`:
+    /// the characters that are special there (`\ . * [ ^ $`) get a backslash, and no other does, since
+    /// `\+`, `\?`, `\|`, `\{` and `\(` are operators to GNU and BusyBox.
+    static func basicRegex(_ text: String) -> String {
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if "\\.*[^$".unicodeScalars.contains(scalar) { result.append("\\") }
+            result.append(scalar)
+        }
+        return String(result)
     }
 
     /// A `NamePattern` glob as `find` reads it: there `[` and `\` are special too, here they are not.
@@ -163,12 +178,14 @@ public struct FileSearch: Sendable {
                                 modified: attributes[.modificationDate] as? Date)
             }
         }
-        let prefix = root.remotePath.hasSuffix("/") ? root.remotePath : root.remotePath + "/"
+        // Cut by bytes, as the file system reads a path: a "/" and a combining mark that starts the name
+        // after it are one Character.
+        let prefix = Array((root.remotePath.hasSuffix("/") ? root.remotePath : root.remotePath + "/").utf8)
         items = items.map { item in
-            let folder = item.url.remotePath.dropLast(item.name.count)
+            let folder = item.url.remotePath.utf8.dropLast(item.name.utf8.count)
             return FileItem(url: item.url, name: item.name, isDirectory: item.isDirectory, isHidden: item.isHidden,
                             size: item.size, modified: item.modified, isSymlink: item.isSymlink, isDateOnly: item.isDateOnly,
-                            shownIn: folder.hasPrefix(prefix) ? String(folder.dropFirst(prefix.count)) : "")
+                            shownIn: folder.starts(with: prefix) ? String(decoding: folder.dropFirst(prefix.count), as: UTF8.self) : "")
         }
         return [FileItem(url: root, name: "..", isDirectory: true, isHidden: false, size: 0, modified: nil,
                          isParentLink: true)] + sort.sorted(items)

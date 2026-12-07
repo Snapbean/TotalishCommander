@@ -114,14 +114,14 @@ final class PanelSide: NSViewController {
     // MARK: - Commands
 
     /// ⌘T: the shown tab's folder once more, with the cursor on the same file.
-    func newTab() {
-        open(current.directory, focus: current.cursorItem?.name, from: current)
+    func newTab(then: ((PanelController) -> Void)? = nil) {
+        open(current.directory, focus: current.cursorItem?.name, from: current, then: then)
     }
 
     /// Opens `url` in a new tab to the right of `origin`, sorted like it, and shows it. The tab appears
     /// once the folder is listed (at once for a local one; a remote one or an archive takes a moment);
-    /// a folder that can't be listed gets a message and no tab.
-    func open(_ url: URL, focus: String?, from origin: PanelController) {
+    /// a folder that can't be listed gets a message and no tab. `then` gets the tab when it is there.
+    func open(_ url: URL, focus: String?, from origin: PanelController, then: ((PanelController) -> Void)? = nil) {
         // Asked again while the folder is still being listed (Return pressed twice): one tab, not two.
         guard opening.insert(url).inserted else { return }
         let shown = current
@@ -148,6 +148,7 @@ final class PanelSide: NSViewController {
             } else {
                 show(index, focus: false)
             }
+            then?(tab)
         }
         tab.navigate(to: url, focus: focus)
     }

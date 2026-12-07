@@ -400,6 +400,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// ⌘.: stop the search, the comparison and the folder-size calculations, else cancel the most recently
     /// started copy/move, else the newest command-bar command.
     @objc func cancelTransfer(_ sender: Any?) {
+        // In the find window ⌘. is for the search alone, also when that has just ended: the transfer
+        // behind the window is not what the key was meant for.
+        if finder.hasKeyboard { return _ = cancelSearch() }
         // The comparison and the folder-size calculations go first: they are what the title bar says ⌘. cancels.
         // So does a search, the cheapest work to stop.
         let stopped = [cancelSearch(), cancelComparison(), cancelFolderSizes()]
@@ -720,6 +723,9 @@ extension MainWindowController: NSMenuItemValidation {
             let resumes = transfers.pausable == nil && transfers.resumable != nil
             menuItem.title = resumes ? "Resume Transfer" : "Pause Transfer"
             return resumes || transfers.pausable != nil
+        case #selector(cancelTransfer(_:)) where finder.hasKeyboard:
+            menuItem.title = "Stop Search" // all that ⌘. does in the find window
+            return isSearching
         case #selector(cancelTransfer(_:)):
             // ⌘. goes to the search, the comparison and the size calculations first, and the item says so.
             menuItem.title = isSearching ? "Stop Search" : comparison != nil ? "Stop Comparing Folders"

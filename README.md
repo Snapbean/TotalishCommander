@@ -165,7 +165,8 @@ and hidden files are switched on if the file is one. Esc closes the window, whic
 so does quitting; the results are still there at the next ⌥F7, until you search again. The window is not
 modal: click a panel to work there while it is open. While the find window has the keyboard, the panel
 commands and their keys (F3 to F8 and the others) are switched off, so they can't act on the panel behind
-it; ⌥F7, ⌘⇧F and ⌘. work. Inside an archive there is no search.
+it; ⌥F7 and ⌘⇧F work, and ⌘. stops the search and nothing else there: a copy or move running behind the
+window is not cancelled by it, also when the search has just ended. Inside an archive there is no search.
 
 An umlaut or accent in the name or the text is found whether the file has it as one character or as a
 letter with a combining mark (macOS writes names the second way; git, zip files and Linux the first), and
@@ -174,7 +175,8 @@ dropped.
 
 The search is done by `find`, with `grep` for the text, on this Mac and over `ssh` on a remote machine,
 which needs `sh` and those two tools: GNU, BSD (macOS) or BusyBox. With a BusyBox `grep` a text search
-asks about each file by itself and is slow. Symbolic links are not followed. Folders that may not be read
+asks about each file by itself and is slow; the text goes to it as a regular expression that matches
+just that text, because its search for plain text ignores case in ASCII letters only. Symbolic links are not followed. Folders that may not be read
 are left out, and the first complaint of `find` or `grep` is shown next to the count. A file with a line
 break or another control character in its name is not listed. The list holds up to 100 000 files; a search
 that finds more stops there. A search stopped on a remote machine may go on there for a moment: `find` only
@@ -191,7 +193,8 @@ again. Copying or moving several files with the same name from different folders
 folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M and
 ⌥F5 say so instead of acting, F5 / F6 from the other panel have no target there, ⇧F2 and ⌃S are switched
 off, and F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the
-results open in a new tab beside it. Results exist only in the tab they were fed to and are not restored
+results open in a new tab beside it (a moment later when the tab shows a remote folder or an archive,
+which is listed first). Results exist only in the tab they were fed to and are not restored
 at launch; such a tab comes back as the folder that was searched.
 
 Folder sizes are calculated on request, in the background: Space on a folder, or ⌥⇧Return (View → Calculate

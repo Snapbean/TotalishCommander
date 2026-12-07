@@ -60,13 +60,14 @@ private func wasPwned(_ root: URL) -> Bool {
         == #"command find . \( -iname '*.jpg' -o -iname 'my file?' \) -print0"#)
     // Plain text may occur anywhere in the name, like in the quick filter.
     #expect(lines(FileSearch(root: root, name: "rep", includeHidden: true))[1] == #"command find . \( -iname '*rep*' \) -print0"#)
-    // With text: grep names the files where it can end a name with a NUL byte, else find does, file by file.
+    // With text: grep names the files where it can end a name with a NUL byte, else find does, file by
+    // file, and the text is a regular expression for just itself.
     #expect(lines(FileSearch(root: root, name: "*.txt", text: "it's $HOME")) == [
         locale,
         "if printf x | grep -l --null -e x >/dev/null 2>&1; then",
         #"command find . -name '.?*' -prune -o \( -iname '*.txt' \) -type f -exec grep -l --null -i -F -s -e 'it'\''s $HOME' '{}' +"#,
         "else",
-        #"command find . -name '.?*' -prune -o \( -iname '*.txt' \) -type f -exec grep -q -i -F -s -e 'it'\''s $HOME' '{}' ';' -print0"#,
+        #"command find . -name '.?*' -prune -o \( -iname '*.txt' \) -type f -exec grep -q -i -s -e 'it'\''s '\\'$HOME' '{}' ';' -print0"#, // `Shell.quote` puts a backslash outside the quotes
         "fi",
         "exit 0",
     ])
@@ -175,6 +176,31 @@ private func wasPwned(_ root: URL) -> Bool {
     }
 }
 
+/// Where grep is asked file by file (BusyBox) the text goes as a regular expression: one that matches
+/// the text and nothing else.
+@Test func textForTheSlowGrepMatchesOnlyItself() throws {
+    #expect(FileSearch.basicRegex(#"a.c*[x]^$\ +?|{1}(z)"#) == #"a\.c\*\[x]\^\$\\ +?|{1}(z)"#)
+    #expect(FileSearch.basicRegex("-e plain ö") == "-e plain ö")
+
+    let s = try Sandbox()
+    let texts = [
+        "a.c", "c*d", "[x-z]", "^start", "end$", #"back\slash"#, #"\."#, #"a\+b"#, #"\(x\)"#, #"x\{2\}"#, #"\<w"#, "a+b?c|d",
+        "{1}(z)", "-e", "--null", "-", ".*", "*", "^", "$", "[", "]", #"\"#, "$HOME 'q' \"d\" `id`",
+    ]
+    for (index, text) in texts.enumerated() { try s.file("\(index).txt", "before \(text) after\n") }
+    // What each text would match if it were read as a regular expression.
+    try s.file("decoys.txt", ["abc", "cccd", "y", "start", "end", "backslash", ".", "aab", "x", "xx", "w", "ab", "1z", "e",
+                              "null", "anything at all"].joined(separator: "\n"))
+    for (index, text) in texts.enumerated() {
+        // The files with the text literally in them: its own, and those of the texts that contain it.
+        let expected = texts.indices.filter { texts[$0].lowercased().contains(text.lowercased()) }.map { "\($0).txt" }.sorted()
+        #expect(expected.contains("\(index).txt"))
+        let search = FileSearch(root: s.root, name: "", text: text)
+        #expect(try paths(printedBy: search.script(probe: "false"), in: s.root) == expected, "slow: \(text)")
+        #expect(try paths(printedBy: search.script(), in: s.root) == expected, "fast: \(text)")
+    }
+}
+
 /// Umlauts: typed composed, stored either way, in upper or lower case.
 @Test func findsNamesAndTextBeyondASCII() throws {
     let s = try Sandbox()
@@ -265,6 +291,12 @@ private func wasPwned(_ root: URL) -> Bool {
     try FileManager.default.removeItem(at: files[0])
     let descending = try FileSearch.list(files, in: s.root, sort: FileSortOrder(key: .name, ascending: false))
     #expect(descending.map(\.title) == ["..", "other/b.txt", "sub dir/a 'q'.txt", "sub dir/.hidden"])
+    // A name that starts with a combining mark: with the "/" before it, it is one Character.
+    try createFile(named: "\u{301}x.txt", in: s.root.appendingPathComponent("sub dir"))
+    try createFile(named: "\u{301}top.txt", in: s.root)
+    let marked = try FileSearch.list([search.url(for: "sub dir/\u{301}x.txt"), search.url(for: "\u{301}top.txt")], in: s.root)
+    #expect(marked.map(\.shownIn) == ["", "", "sub dir/"])
+    #expect(marked.map(\.name) == ["..", "\u{301}top.txt", "\u{301}x.txt"])
     // In a folder's own listing nothing is shown before the name.
     #expect(try DirectoryLister.list(s.root, showHidden: true).allSatisfy { $0.shownIn.isEmpty && $0.title == $0.name })
 }
