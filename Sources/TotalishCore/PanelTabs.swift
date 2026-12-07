@@ -50,10 +50,11 @@ public struct SavedTabs: Encodable, Equatable, Sendable {
     }
 
     /// What to remember of a panel's open tabs. Only folders on this Mac are restored at launch: a tab on
-    /// a remote machine is left out, and one inside an archive counts as the folder the archive is in.
+    /// a remote machine is left out, one inside an archive counts as the folder the archive is in, and
+    /// one showing search results as the folder that was searched.
     /// When the shown tab is left out, the nearest one before it takes its place. Nil when no tab is local.
     public init?(open: [(directory: URL, sort: FileSortOrder, locked: Bool)], active: Int) {
-        let kept = open.map { !$0.directory.isRemote }
+        let kept = open.map { !$0.directory.diskFolder.isRemote }
         self.init(tabs: open.map { SavedTab(path: $0.directory.diskFolder.path, sort: $0.sort, locked: $0.locked) },
                   active: active, keeping: kept)
     }

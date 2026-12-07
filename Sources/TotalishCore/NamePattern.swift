@@ -19,6 +19,9 @@ public struct NamePattern: Sendable {
     /// No pattern at all (empty input): matches nothing.
     public var isEmpty: Bool { globs.isEmpty }
 
+    /// The patterns one by one, lowercased, with `*` and `?` as their only wildcards.
+    var patterns: [String] { globs.map { String($0) } }
+
     public func matches(_ name: String) -> Bool {
         let name = Array(name.lowercased())
         return globs.contains { Self.match($0, name) }

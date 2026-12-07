@@ -40,7 +40,9 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘Z | Undo the last multi-rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
-| ⌘. | Stop the comparison for Synchronize and the folder-size calculations; with none running, cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued either, the most recent command-bar command |
+| ⌥F7 | Find files below the active panel's folder, by name and by the text they contain |
+| ⌘⇧F | Feed the search results to the active panel: a list of the found files to mark, view, edit, copy, move and delete |
+| ⌘. | Stop the search, the comparison for Synchronize and the folder-size calculations; with none running, cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued either, the most recent command-bar command |
 | ⌘P | Pause the running copy/move; when none is running, resume the first paused one (or click Pause / Resume on a progress bar) |
 | ⌥F1 / ⌥F2 | Go to, for the left / right panel: This Mac, volumes, Tailscale machines, visited folders, or a typed path |
 | ⌘R | Refresh |
@@ -150,6 +152,36 @@ field stays at the bottom of the panel and the status line says how many entries
 the status line, type-to-jump and F5 / F6 / F8 then work on the visible entries only. Marks on hidden
 entries are kept, also across a copy, move or delete, and count again once the filter is cleared; only
 ⌘⇧A removes them too. Esc, or Edit → Clear Filter, removes the filter, and so does changing the folder.
+
+⌥F7 (Commands → Find Files…) opens the find window for the folder of the active panel, everything below
+it included. Name takes a pattern as above (`*.txt;report*`) or plain text that may occur anywhere in the
+name; left empty, every name counts. Containing takes text the files must contain, upper and lower case
+ignored and taken literally (no regular expression); left empty, the name alone decides, and folders are
+found too. Names starting with a dot, and what is inside folders so named, are searched only while hidden
+files are shown (⌘⇧.). Return in a field, or Search, starts; the list fills while the search runs, and
+⌘. or Stop ends it, keeping what was found. Return or a double click on a result closes the window and
+shows the file in the active panel, in its folder with the cursor on it. Esc closes the window, which
+stops the search; the results are still there at the next ⌥F7, until you search again. The window is not
+modal: the panels stay usable while it is open. Inside an archive there is no search.
+
+The search is done by `find`, with `grep` for the text, on this Mac and over `ssh` on a remote machine,
+which needs a POSIX-like shell and those two tools. Symbolic links are not followed. Folders that may not
+be read are left out, and the first complaint is shown next to the count. A file with a line break or
+another control character in its name is not listed. The list holds up to 100 000 files; a search that
+finds more stops there.
+
+⌘⇧F (Commands → Feed Results to Panel, or the button in the find window) puts what was found so far into
+the active panel in place of a folder: the path line says `Found in <folder>`, and each file is listed with
+its path below that folder. The entries are the files themselves, so marking, the quick filter, sorting,
+Space on a folder, Return, F3, F4, F5, F6, ⇧F6 and F8 work as in a folder. `..` or Backspace leads back to
+the folder that was searched. ⌘R, and every command that changes files, looks the files up again: one
+that was deleted, moved or renamed is no longer listed, and nothing new is added, as the search is not run
+again. Copying or moving several files with the same name from different folders puts them into one target
+folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M and
+⌥F5 say so instead of acting, F5 / F6 from the other panel have no target there, ⇧F2 and ⌃S are switched
+off, and F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the
+results open in a new tab beside it. Results exist only in the tab they were fed to and are not restored
+at launch; such a tab comes back as the folder that was searched.
 
 Folder sizes are calculated on request, in the background: Space on a folder, or ⌥⇧Return (View → Calculate
 Folder Sizes) for all folders the panel shows, so with a quick filter only the ones it lets through. Each
@@ -269,12 +301,14 @@ and Windows (OpenSSH Server).
   Needs a POSIX-like shell and `du` there; on a machine without them (Windows) you get a message instead of a size.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.
+- Find files (⌥F7) runs `find` and `grep` on the machine over `ssh`; feeding the results to a panel lists
+  them with one SFTP round trip. Needs a POSIX-like shell there, so not Windows.
 - Remote tabs aren't restored at launch.
 
 Remote integration test (opt-in, works in a scratch folder under `/tmp`):
 `TC_REMOTE_TEST_HOST=workserver swift test --filter remoteRoundTrip`
 (pause and resume: `--filter remoteTransferResumes`; folder sizes: `--filter remoteFolderSize`;
-compare and synchronize: `--filter remoteCompareAndSync`)
+compare and synchronize: `--filter remoteCompareAndSync`; find files: `--filter remoteFindFiles`)
 
 **Function keys:** on Mac keyboards, F5–F8 need `fn` unless *System Settings → Keyboard → Keyboard
 Shortcuts → Function Keys → Use F1, F2, etc. keys as standard function keys* is on.

@@ -18,6 +18,7 @@ extension MainWindowController {
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
         if refusesChange(in: active) || refusesChange(in: inactive) { return }
+        if refusesResults(in: active) || refusesResults(in: inactive) { return }
         let local = "Packing works on this Mac only: both panels must show a local folder."
         guard !active.directory.isRemote, !inactive.directory.isRemote else { return showError(local) }
 

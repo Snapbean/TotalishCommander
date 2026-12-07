@@ -71,9 +71,9 @@ public enum DirectoryCompare {
 
     /// Two folders can be compared when neither is the other one or lies inside it, whatever symlinks
     /// their local paths go through. The inside of an archive is not compared: it is read-only, so
-    /// synchronizing could not write to it or delete from it.
+    /// synchronizing could not write to it or delete from it. Neither are search results: they are no folder.
     public static func canCompare(_ a: URL, _ b: URL) -> Bool {
-        guard !a.isArchive, !b.isArchive else { return false }
+        guard !a.isArchive, !b.isArchive, !a.isSearch, !b.isSearch else { return false }
         guard a.isSameMachine(as: b) else { return true }
         func slash(_ url: URL) -> String {
             let path = Transfers.path(resolved(url))

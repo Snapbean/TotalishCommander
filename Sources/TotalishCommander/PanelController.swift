@@ -208,13 +208,16 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// Local folders load synchronously (returns false on failure); remote ones load in the background.
     @discardableResult
     func navigate(to url: URL, focus: String? = nil, keepSizes: Bool = false) -> Bool {
+        // Search results exist only in the tab they were fed to: anywhere else, the folder that was searched is shown.
+        if url.isSearch, url != found?.location { return navigate(to: url.searchRoot, focus: focus, keepSizes: keepSizes) }
         if TabRules.opensNewTab(locked: isLocked, from: directory, to: url) {
             delegate?.panelRequestsNewTab(self, at: url, focus: focus)
             return true
         }
         loadGeneration += 1
         isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
-        if url.isRemote || url.isArchive { // an archive is read in the background too: a big one takes a while
+        // An archive is read in the background too: a big one takes a while. So are search results.
+        if url.isRemote || url.isArchive || url.isSearch {
             loadRemote(url, focus: focus, keepSizes: keepSizes, generation: loadGeneration)
             return true
         }
@@ -236,15 +239,26 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         report?(arrived)
     }
 
+    /// The files a search found and the location that stands for them, once they were fed to this tab.
+    private var found: (location: URL, files: [URL])?
+
+    /// "Feed to panel": lists `files`, found below `root`, in place of a folder. The entries are the files
+    /// themselves, so the file commands work on them; a refresh drops the ones that are gone.
+    func showResults(_ files: [URL], in root: URL) {
+        found = (.searchResults(in: root), files)
+        navigate(to: found!.location)
+    }
+
     private func loadRemote(_ target: URL, focus: String?, keepSizes: Bool, generation: Int) {
         status.stringValue = "Loading \(target.displayPath) …"
         isLoadingRemote = true
-        let (hidden, sort) = (showHidden, sortOrder)
+        let (hidden, sort, files) = (showHidden, sortOrder, found?.files ?? [])
         Task {
             let result = await Task.detached {
                 Result {
-                    try target.isArchive ? Archive.list(target, showHidden: hidden, sort: sort)
-                                         : SFTP.list(target, showHidden: hidden, sort: sort)
+                    try target.isSearch ? FileSearch.list(files, in: target.searchRoot, sort: sort)
+                        : target.isArchive ? Archive.list(target, showHidden: hidden, sort: sort)
+                                           : SFTP.list(target, showHidden: hidden, sort: sort)
                 }
             }.value
             guard generation == loadGeneration else { return } // superseded by a newer navigation
@@ -309,8 +323,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     func reload(focus: String? = nil, keepSizes: Bool = false) {
         // A navigation still loading would be discarded by this refresh (e.g. the window regaining focus).
         guard !isLoadingRemote else { return }
+        // The automatic refresh leaves search results on a remote machine alone, like its folders.
+        if keepSizes, directory.isSearch, directory.searchRoot.isRemote { return }
         let name = focus ?? cursorItem?.name
-        if directory.isRemote || directory.isArchive {
+        if directory.isRemote || directory.isArchive || directory.isSearch {
             navigate(to: directory, focus: name, keepSizes: keepSizes)
             return
         }

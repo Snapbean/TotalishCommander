@@ -144,6 +144,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         commands.addItem(submenu: terminals, title: "Terminal App")
         commands.addItem(.separator())
+        commands.addItem(item("Find Files…", #selector(MainWindowController.findFiles(_:)),
+                              fkey: NSF7FunctionKey, modifiers: .option))
+        commands.addItem(withTitle: "Feed Results to Panel", action: #selector(MainWindowController.feedResultsToPanel(_:)),
+                         keyEquivalent: "F")
+        commands.addItem(.separator())
         commands.addItem(item("Compare Folders", #selector(MainWindowController.compareFolders(_:)),
                               fkey: NSF2FunctionKey, modifiers: .shift))
         commands.addItem(withTitle: "Synchronize Folders…", action: #selector(MainWindowController.synchronizeFolders(_:)),

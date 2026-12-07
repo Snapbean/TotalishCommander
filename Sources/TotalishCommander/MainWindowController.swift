@@ -31,6 +31,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private var isMultiRenaming = false
     /// The comparison that Synchronize Folders is waiting for, for cancelling it: there is one at a time.
     var comparison: Task<Result<[DirectoryCompare.Entry], Error>, Never>?
+    /// The find window (⌥F7), with the running search and the last results.
+    let finder = FindFiles()
     /// Visited folders, ranked for Go to Folder. Kept in a plain-text file the user may edit,
     /// so it is re-read before every use and written back after every change.
     private var history = VisitHistory()
@@ -149,7 +151,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         leftSide.refresh() // the tab is named after its folder
         rightSide.refresh()
         let dir = panel.directory
-        guard !dir.isArchive else { return } // the inside of an archive is neither a visited folder nor restored
+        // The inside of an archive is neither a visited folder nor restored, and neither are search results.
+        guard !dir.isArchive, !dir.isSearch else { return }
         loadHistory()
         history.add(dir.displayPath)
         saveHistory()
@@ -261,7 +264,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private func transfer(_ kind: TransferKind) {
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
-        if refusesChange(in: inactive) || (kind == .move && refusesChange(in: active)) { return }
+        if refusesChange(in: inactive) || refusesResults(in: inactive) || (kind == .move && refusesChange(in: active)) { return }
         let verb = kind == .copy ? "Copy" : "Move"
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
         guard let input = Dialogs.prompt(title: "\(verb) \(what) to:", value: inactive.directory.displayPath + "/",
@@ -361,7 +364,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     @objc func makeDirectory(_ sender: Any?) {
-        if refusesChange(in: active) { return }
+        if refusesChange(in: active) || refusesResults(in: active) { return }
         guard let name = Dialogs.prompt(title: "New folder:", value: "", confirm: "Create"), !name.isEmpty else { return }
         let url = Location.parse(name, relativeTo: active.directory)
         // For nested paths like "a/b", focus the first component.
@@ -392,11 +395,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         }
     }
 
-    /// ⌘.: stop the comparison and the folder-size calculations, else cancel the most recently started
-    /// copy/move, else the newest command-bar command.
+    /// ⌘.: stop the search, the comparison and the folder-size calculations, else cancel the most recently
+    /// started copy/move, else the newest command-bar command.
     @objc func cancelTransfer(_ sender: Any?) {
         // The comparison and the folder-size calculations go first: they are what the title bar says ⌘. cancels.
-        let stopped = [cancelComparison(), cancelFolderSizes()]
+        // So does a search, the cheapest work to stop.
+        let stopped = [cancelSearch(), cancelComparison(), cancelFolderSizes()]
         if stopped.contains(true) || transfers.cancelNewest() { return }
         // A cancelled transfer that is still winding down keeps ⌘. to itself: other work is only
         // cancelled when there are no transfers at all.
@@ -645,7 +649,7 @@ extension MainWindowController {
         let sources = Set(active.selectedSources)
         let items = active.items.filter { sources.contains($0.url) }
         guard !isMultiRenaming, !items.isEmpty else { return NSSound.beep() }
-        if refusesChange(in: active) { return }
+        if refusesChange(in: active) || refusesResults(in: active) { return }
         isMultiRenaming = true
         let origin = origin
         let activity = beginActivity("Listing \(directory.displayPath) …")
@@ -713,10 +717,15 @@ extension MainWindowController: NSMenuItemValidation {
             menuItem.title = resumes ? "Resume Transfer" : "Pause Transfer"
             return resumes || transfers.pausable != nil
         case #selector(cancelTransfer(_:)):
-            // ⌘. goes to the comparison and the size calculations first, and the item says so.
-            menuItem.title = comparison != nil ? "Stop Comparing Folders"
+            // ⌘. goes to the search, the comparison and the size calculations first, and the item says so.
+            menuItem.title = isSearching ? "Stop Search" : comparison != nil ? "Stop Comparing Folders"
                 : isCalculatingFolderSizes ? "Stop Folder Sizes" : "Cancel Transfer"
-            return comparison != nil || isCalculatingFolderSizes || !transfers.jobs.isEmpty || !commandBar.running.isEmpty
+            return isSearching || comparison != nil || isCalculatingFolderSizes || !transfers.jobs.isEmpty
+                || !commandBar.running.isEmpty
+        case #selector(findFiles(_:)):
+            return !active.directory.isArchive // the inside of an archive is not searched
+        case #selector(feedResultsToPanel(_:)):
+            return hasSearchResults
         case #selector(calculateFolderSizes(_:)):
             return !visibleFolders.isEmpty
         case #selector(compareFolders(_:)), #selector(synchronizeFolders(_:)):

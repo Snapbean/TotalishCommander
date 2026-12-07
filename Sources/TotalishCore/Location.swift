@@ -2,8 +2,23 @@ import Foundation
 
 /// Remote locations are `sftp://host/path` URLs; local ones are file URLs. The inside of an archive on
 /// this Mac is `archive:/Users/mira/a.zip/docs/b.txt?2`: the path of the archive file followed by the
-/// path inside it, and the number of components that lie inside.
+/// path inside it, and the number of components that lie inside. The files a search found below a folder,
+/// shown in a panel in place of a folder, are `search:/Users/mira/dev` or `search://workserver/home/mira`.
 public extension URL {
+    /// The list of what a search found below `root`, a local or remote folder.
+    static func searchResults(in root: URL) -> URL {
+        var c = URLComponents()
+        c.scheme = "search"
+        c.host = root.isRemote ? root.host : nil
+        c.path = root.remotePath
+        return c.url!
+    }
+
+    var isSearch: Bool { scheme == "search" }
+
+    /// The folder that was searched.
+    var searchRoot: URL { host.map { .remote(host: $0, path: path) } ?? URL(fileURLWithPath: path, isDirectory: true) }
+
     /// `path` inside the archive `file`; empty for its top level.
     static func archive(_ file: URL, path: String = "") -> URL {
         let inner = path.split(separator: "/")
@@ -32,8 +47,9 @@ public extension URL {
     /// Not a file on this Mac's disk: opening or previewing it takes a temporary copy.
     var needsLocalCopy: Bool { isRemote || isArchive }
 
-    /// The folder on disk to work in: inside an archive that is the folder holding the archive.
-    var diskFolder: URL { isArchive ? archiveFile.deletingLastPathComponent() : self }
+    /// The folder on disk to work in: inside an archive that is the folder holding the archive,
+    /// in search results the folder that was searched.
+    var diskFolder: URL { isSearch ? searchRoot : isArchive ? archiveFile.deletingLastPathComponent() : self }
 
     static func remote(host: String, path: String) -> URL {
         var c = URLComponents()
@@ -49,7 +65,9 @@ public extension URL {
     var remotePath: String { path.isEmpty ? "/" : path }
 
     /// What the user sees and types: "/Users/mira" or "workserver:/home/mira".
-    var displayPath: String { isRemote ? "\(host ?? ""):\(remotePath)" : path }
+    var displayPath: String {
+        isSearch ? "Found in \(searchRoot.displayPath)" : isRemote ? "\(host ?? ""):\(remotePath)" : path
+    }
 
     /// True when both URLs live on the same machine (both local, or the same remote host).
     func isSameMachine(as other: URL) -> Bool {
@@ -58,6 +76,7 @@ public extension URL {
 
     /// Parent directory, or nil at the root.
     var parentDirectory: URL? {
+        if isSearch { return searchRoot } // search results lead back to the folder that was searched
         if isArchive {
             // The top level of an archive leads back to the folder the archive is in.
             let inner = archivePath
