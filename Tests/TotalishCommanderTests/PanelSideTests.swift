@@ -213,6 +213,55 @@ struct PanelSideTests {
         #expect(window.began == window.ended)
     }
 
+    /// An archive is listed in the background, like a remote folder: its tab arrives a moment later.
+    private func archive() throws -> URL {
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "good.zip", "a b.txt"]
+        zip.currentDirectoryURL = root.appendingPathComponent("my files")
+        try zip.run()
+        zip.waitUntilExit()
+        return .archive(root.appendingPathComponent("my files/good.zip"))
+    }
+
+    @Test func askingTwiceWhileAFolderIsBeingListedOpensOneTab() async throws {
+        defer { cleanUp() }
+        let (side, window) = side()
+        side.toggleLock()
+        let archive = try archive()
+
+        side.current.navigate(to: archive)
+        side.current.navigate(to: archive) // Return, pressed again before the tab is there
+        try await wait("the tab arrives") { side.tabs.count > 1 && window.began == window.ended }
+        #expect(side.tabs.map(\.directory) == [root.appendingPathComponent("my files"), archive])
+        #expect(window.began == 1)
+
+        side.select(0, focus: false)
+        side.current.navigate(to: archive) // asked again once it is open: another tab, as before
+        try await wait("the second tab arrives") { side.tabs.count == 3 }
+    }
+
+    @Test func aTabThatArrivesLeavesTheTabTheUserWentToMeanwhile() async throws {
+        defer { cleanUp() }
+        let (side, window) = side(["other", "my files", "other"]) // the window opens the tabs: it has to stay
+        side.select(1, focus: false)
+        side.toggleLock()
+        let archive = try archive()
+
+        for (goTo, shownAfter) in [(0, 0), (3, 4)] { // a tab left of where the new one goes, and one right of it
+            side.select(1, focus: false)
+            let count = side.tabs.count
+            side.current.navigate(to: archive)
+            side.select(goTo, focus: false)
+            let chosen = side.current
+            try await wait("the tab arrives") { side.tabs.count == count + 1 }
+            #expect(side.tabs[2].directory == archive)
+            #expect(side.selected == shownAfter && side.current === chosen)
+            #expect(chosen.view.superview != nil && side.tabs[2].view.superview == nil)
+        }
+        #expect(window.errors.isEmpty && window.began == window.ended)
+    }
+
     // MARK: - The strip
 
     @Test func manyTabsStayReadableAndDoNotWidenThePanel() {

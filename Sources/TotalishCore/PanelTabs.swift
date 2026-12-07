@@ -37,7 +37,16 @@ public struct SavedTabs: Encodable, Equatable, Sendable {
             init(from decoder: Decoder) { tab = try? SavedTab(from: decoder) }
         }
         let tabs: [Tab]
-        let active: Int?
+        /// The first tab when it is missing or not a whole number: that must not cost the tabs.
+        let active: Int
+
+        enum CodingKeys: CodingKey { case tabs, active }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            tabs = try values.decode([Tab].self, forKey: .tabs)
+            active = (try? values.decode(Int.self, forKey: .active)) ?? 0
+        }
     }
 
     /// What to remember of a panel's open tabs. Only folders on this Mac are restored at launch: a tab on
@@ -57,7 +66,7 @@ public struct SavedTabs: Encodable, Equatable, Sendable {
                 exists: (String) -> Bool) {
         if let stored = storageValue.flatMap({ try? JSONDecoder().decode(Stored.self, from: Data($0.utf8)) }),
            !stored.tabs.isEmpty {
-            self = SavedTabs(tabs: stored.tabs.map { $0.tab ?? SavedTab(path: "") }, active: stored.active ?? 0,
+            self = SavedTabs(tabs: stored.tabs.map { $0.tab ?? SavedTab(path: "") }, active: stored.active,
                              keeping: stored.tabs.map { $0.tab.map { exists($0.path) } ?? false })
                 ?? SavedTabs(tabs: [SavedTab(path: fallback)], active: 0, keeping: [true])!
         } else {

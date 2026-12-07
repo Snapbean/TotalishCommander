@@ -34,14 +34,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// Visited folders, ranked for Go to Folder. Kept in a plain-text file the user may edit,
     /// so it is re-read before every use and written back after every change.
     private var history = VisitHistory()
-    private let historyFile = URL.applicationSupportDirectory
-        .appendingPathComponent("TotalishCommander/visited-folders.txt")
+    private let historyFile: URL
 
     private enum Keys {
         static let hidden = "showHidden"
     }
 
-    init() {
+    /// `historyFile` is only given by tests, which must not write the user's.
+    init(historyFile: URL = .applicationSupportDirectory.appendingPathComponent("TotalishCommander/visited-folders.txt")) {
+        self.historyFile = historyFile
         let defaults = UserDefaults.standard
         let home = FileManager.default.homeDirectoryForCurrentUser
         leftSide = PanelSide(Self.restoredTabs(left: true, fallback: home))
@@ -515,10 +516,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// After a file operation: shows what changed in both panels and reports errors. The marks that go
     /// and the cursor that moves to `focus` are those of the tabs it was started in (`origin`), also
     /// when other tabs are shown by now.
-    private func finish(_ errors: [TransferError], focus: String? = nil, from origin: Origin) {
+    func finish(_ errors: [TransferError], focus: String? = nil, from origin: Origin) {
         origin.active?.clearVisibleMarks()
         origin.other?.clearVisibleMarks()
         origin.active?.reload(focus: focus)
+        // The target tab also when it is in the background: a remote one is not listed again when it is picked.
+        if let other = origin.other, other !== left, other !== right { other.reload() }
         for panel in [left, right] where panel !== origin.active { panel.reload() }
         report(errors)
     }

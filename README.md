@@ -84,7 +84,8 @@ click a tab to show it, its × to close it, + for a new one. They share the widt
 to stay readable the strip scrolls and keeps the shown tab in view. Commands work on the tab that is
 shown: F5 / F6 go to the other panel's shown tab, ⇧F2 and ⌃S compare the two shown tabs. When a copy,
 move, rename or delete ends, the marks it clears and the cursor it moves are those of the tab it was
-started in, even if you have switched to another tab meanwhile. While the go-to list (⌥F1 / ⌥F2 / ⌘⇧G)
+started in, even if you have switched to another tab meanwhile, and the tab it copied or moved to is
+listed again also when it is in the background. While the go-to list (⌥F1 / ⌥F2 / ⌘⇧G)
 is open the tab commands are switched off.
 
 ⌘L locks a tab to its folder, shown by a lock in the strip. Whatever would change the folder of a locked
@@ -94,8 +95,9 @@ locked tab whose folder is deleted is unlocked and moves to the nearest folder t
 any other tab.
 
 A new tab appears once its folder is listed: at once on this Mac, after a moment for a remote folder or
-an archive (the title bar says what is being opened). A folder that can't be listed gets a message and
-no tab.
+an archive (the title bar says what is being opened). Asking for the same folder again while it is on
+its way opens no second tab, and if you have gone to another tab by the time it arrives, that one stays
+shown. A folder that can't be listed gets a message and no tab.
 
 Tabs are restored at launch with their folder, sort order and lock, and the tab that was shown; cursor
 and marks are not. Only folders on this Mac are restored: a tab on a remote machine is left out, a tab

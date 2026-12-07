@@ -62,6 +62,8 @@ final class PanelSide: NSViewController {
 
     private let strip = TabStrip()
     private let content = NSView()
+    /// The folders that are being listed for a new tab.
+    private var opening: Set<URL> = []
 
     init(_ saved: SavedTabs) {
         tabs = saved.tabs.map { tab in
@@ -120,6 +122,9 @@ final class PanelSide: NSViewController {
     /// once the folder is listed (at once for a local one; a remote one or an archive takes a moment);
     /// a folder that can't be listed gets a message and no tab.
     func open(_ url: URL, focus: String?, from origin: PanelController) {
+        // Asked again while the folder is still being listed (Return pressed twice): one tab, not two.
+        guard opening.insert(url).inserted else { return }
+        let shown = current
         let tab = PanelController(directory: origin.directory, sortOrder: origin.sortOrder)
         let delegate = origin.delegate
         tab.delegate = delegate
@@ -127,13 +132,22 @@ final class PanelSide: NSViewController {
         _ = tab.view
         let activity = delegate?.beginActivity("Opening \(url.displayPath) in a new tab …")
         // The tab is kept alive by this closure until its listing has arrived or failed.
-        tab.onFirstListing = { [weak self, weak origin] arrived in
+        tab.onFirstListing = { [weak self, weak origin, weak shown] arrived in
             if let activity { delegate?.endActivity(activity) }
-            guard let self, arrived else { return }
+            guard let self else { return }
+            opening.remove(url)
+            guard arrived else { return }
             let index = TabRules.indexForNewTab(origin: tabs.firstIndex { $0 === origin }, selected: selected)
+            let movedOn = current !== shown // the user picked another tab meanwhile: that one stays shown
             tab.isActive = isActive
             tabs.insert(tab, at: index)
-            show(index, focus: false)
+            if movedOn {
+                if index <= selected { selected += 1 }
+                refresh()
+                onChange?()
+            } else {
+                show(index, focus: false)
+            }
         }
         tab.navigate(to: url, focus: focus)
     }

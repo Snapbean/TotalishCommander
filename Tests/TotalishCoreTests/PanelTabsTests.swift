@@ -167,6 +167,14 @@ struct PanelTabsTests {
         #expect(tabs.active == 0)
     }
 
+    @Test(arguments: ["\"1\"", "1.5", "null", "true", "[1]", "{}"])
+    func aStoredActiveIndexThatIsNoWholeNumberKeepsTheTabs(_ active: String) {
+        let tabs = restored("{\"tabs\":[{\"path\":\"/a\"},{\"path\":\"/b\",\"locked\":true}],\"active\":\(active)}", legacyPath: "/old")
+
+        #expect(tabs.tabs == [SavedTab(path: "/a"), SavedTab(path: "/b", locked: true)])
+        #expect(tabs.active == 0)
+    }
+
     @Test func whenNoStoredTabCanBeReadTheFallbackOpens() {
         #expect(restored("{\"tabs\":[{\"sort\":\"name:asc\"},null],\"active\":0}", legacyPath: "/old") == restored(nil))
     }
