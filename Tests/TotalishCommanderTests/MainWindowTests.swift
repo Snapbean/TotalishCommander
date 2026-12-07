@@ -106,4 +106,71 @@ import Testing
         release.withLock { $0 = true }
         try await wait("the transfer has ended") { controller.transfers.jobs.isEmpty }
     }
+
+    // MARK: - Command palette
+
+    /// The palette's commands as ⌘K lists them now: from the app's menu, validated by this window.
+    /// (No window is shown here, so the menu items are pointed at the controller the responder chain
+    /// would lead them to.)
+    private func palette() -> [String: PaletteCommand] {
+        let menu = AppDelegate().buildMenu()
+        func aim(_ menu: NSMenu) {
+            for item in menu.items {
+                if let submenu = item.submenu { aim(submenu) }
+                if let action = item.action, controller.responds(to: action) { item.target = controller }
+            }
+        }
+        aim(menu)
+        return Dictionary(PaletteCommand.all(in: menu).map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The palette runs nothing that menu validation has switched off: inside an archive that is
+    /// everything that would change it.
+    @Test func thePaletteDoesNotRunWhatAnArchiveSwitchesOff() async throws {
+        let source = root.appendingPathComponent("source")
+        for name in ["a.txt", "b.txt"] { try Data("x".utf8).write(to: source.appendingPathComponent(name)) }
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "pack.zip", "a.txt", "b.txt"]
+        zip.currentDirectoryURL = source
+        try zip.run()
+        zip.waitUntilExit()
+        let panel = controller.left
+        let readOnly = ["New Folder…", "Move to Trash…", "Rename…", "Multi-Rename…"]
+
+        // In a folder, with the cursor on a file and files marked, the four can run …
+        panel.reload()
+        panel.markAll()
+        panel.table.moveCursor(to: 1)
+        var commands = palette()
+        for title in readOnly { #expect(commands[title]?.enabled == true, "\(title)") }
+
+        // … inside an archive, in the same state, they cannot: listed, but switched off, and not run.
+        let archive = URL.archive(source.appendingPathComponent("pack.zip"))
+        panel.navigate(to: archive)
+        try await wait("the archive is listed") { panel.directory == archive }
+        panel.markAll()
+        panel.table.moveCursor(to: 1)
+        #expect(panel.selectedSources.count == 2 && panel.cursorItem?.name == "a.txt")
+        commands = palette()
+        for title in readOnly {
+            let command = try #require(commands[title], "\(title)")
+            #expect(!command.enabled && command.target as AnyObject? === controller, "\(title)")
+            #expect(!command.run(), "\(title)") // had it run, it would have asked or said something: a modal dialog
+        }
+        #expect(panel.directory == archive && panel.items.map(\.name) == ["..", "a.txt", "b.txt"])
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: source.path)) == ["a.txt", "b.txt", "pack.zip"])
+
+        // What is switched on does run, through the same call.
+        let invert = try #require(commands["Invert Selection"])
+        #expect(panel.marked.count == 2)
+        #expect(invert.enabled && invert.run())
+        #expect(panel.marked.isEmpty)
+
+        // With the find window in front, the panel commands are off in the palette as in the menu.
+        controller.finder.keyboardInTests = true
+        let behind = try #require(palette()["Invert Selection"])
+        #expect(!behind.enabled && !behind.run())
+        #expect(panel.marked.isEmpty)
+    }
 }

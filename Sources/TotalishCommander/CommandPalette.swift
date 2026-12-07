@@ -44,6 +44,15 @@ struct PaletteCommand {
                                    target: NSApp.target(forAction: action, to: item.target, from: item))]
         }
     }
+
+    /// Runs the action like its menu item would. One that menu validation switched off is not run:
+    /// the guards for the find window, archives and search results are there. False when nothing ran.
+    @MainActor
+    @discardableResult
+    func run() -> Bool {
+        guard enabled, let action = item.action else { return false }
+        return NSApp.sendAction(action, to: target, from: item)
+    }
 }
 
 /// ⌘K: every menu action in a sheet that looks like `LocationPicker`: type to filter (fuzzy),
@@ -131,9 +140,7 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
         let command = shown[row]
         close()
         // Once the sheet is gone: many actions open a dialog or a sheet of their own.
-        DispatchQueue.main.async {
-            NSApp.sendAction(command.item.action!, to: command.target, from: command.item)
-        }
+        DispatchQueue.main.async { command.run() }
     }
 
     private func close() {
