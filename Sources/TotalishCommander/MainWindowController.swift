@@ -710,19 +710,25 @@ extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         // While the find window has the keyboard, the keys of the panel commands don't reach the panel behind it.
         if finder.hasKeyboard, !isFindCommand(menuItem.action) { return false }
+        // Inside an archive and in search results some commands could only refuse (`refusesChange`, `refusesResults`).
+        func applies(_ command: FileCommand) -> Bool { command.applies(in: active.directory, other: inactive.directory) }
         switch menuItem.action {
         case #selector(toggleQuickLook(_:)):
             return canToggleQuickLook
-        case #selector(copyFiles(_:)), #selector(moveFiles(_:)):
-            return !active.selectedSources.isEmpty
+        case #selector(copyFiles(_:)):
+            return applies(.copy) && !active.selectedSources.isEmpty
+        case #selector(moveFiles(_:)):
+            return applies(.move) && !active.selectedSources.isEmpty
         case #selector(deleteFiles(_:)):
-            // There is no Trash over SFTP.
-            menuItem.title = active.directory.isRemote ? "Delete Permanently…" : "Move to Trash…"
-            return !active.selectedSources.isEmpty
+            // There is no Trash over SFTP, also not for the results of a search on a remote machine.
+            menuItem.title = active.directory.diskFolder.isRemote ? "Delete Permanently…" : "Move to Trash…"
+            return applies(.delete) && !active.selectedSources.isEmpty
         case #selector(editFile(_:)):
-            return active.cursorItem.map { !$0.isDirectory } ?? false
+            return applies(.edit) && active.cursorItem.map { !$0.isDirectory } ?? false
         case #selector(renameFile(_:)):
-            return active.cursorItem.map { !$0.isParentLink } ?? false
+            return applies(.rename) && active.cursorItem.map { !$0.isParentLink } ?? false
+        case #selector(makeDirectory(_:)):
+            return applies(.newFolder)
         case #selector(showCommandPalette(_:)):
             return window?.attachedSheet == nil
         case #selector(clearFilter(_:)):
@@ -731,7 +737,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(chooseTerminalApp(_:)):
             return validateTerminalApp(menuItem)
         case #selector(multiRename(_:)):
-            return !isMultiRenaming && !active.selectedSources.isEmpty
+            return applies(.multiRename) && !isMultiRenaming && !active.selectedSources.isEmpty
         case #selector(undoMultiRename(_:)):
             return !isMultiRenaming && lastMultiRename != nil
         case #selector(pauseOrResumeTransfer(_:)):
@@ -756,7 +762,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(compareFolders(_:)), #selector(synchronizeFolders(_:)):
             return canCompareFolders
         case #selector(packFiles(_:)):
-            return !active.selectedSources.isEmpty
+            return applies(.pack) && !active.selectedSources.isEmpty
         case #selector(newTab(_:)), #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)),
              #selector(toggleTabLock(_:)):
             if menuItem.action == #selector(toggleTabLock(_:)) {

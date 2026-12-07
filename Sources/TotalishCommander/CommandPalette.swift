@@ -157,7 +157,10 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
     // MARK: - Search field
 
     func controlTextDidChange(_ obj: Notification) {
-        shown = FuzzyMatch.filter(all, query: search.stringValue) { "\($0.title) \($0.menu)" }
+        // Of equally good matches the ones that can be run come first: "tab" finds New Tab before the
+        // system's Make Table, which only works in a text field.
+        let ordered = search.stringValue.isEmpty ? all : all.filter(\.enabled) + all.filter { !$0.enabled }
+        shown = FuzzyMatch.filter(ordered, query: search.stringValue) { "\($0.title) \($0.menu)" }
         table.reloadData()
         selectInitialRow()
     }

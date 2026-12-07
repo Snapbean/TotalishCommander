@@ -62,7 +62,7 @@ public enum KeyShortcut {
 
     /// Keys that do not print as themselves, by their AppKit key-equivalent character.
     private static let names: [Character: String] = [
-        "\u{08}": "⌫", "\u{7F}": "⌦", "\u{F728}": "⌦", "\r": "↩", "\t": "Tab", "\u{19}": "Tab",
+        "\u{08}": "⌫", "\u{7F}": "⌦", "\u{F728}": "⌦", "\r": "↩", "\t": "⇥", "\u{19}": "⇥",
         " ": "Space", "\u{1B}": "Esc",
     ]
 

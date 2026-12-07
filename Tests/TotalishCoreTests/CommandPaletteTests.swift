@@ -95,8 +95,10 @@ struct CommandPaletteTests {
         #expect(KeyShortcut.symbols(key: "\u{08}", modifiers: .command) == "⌘⌫")
         #expect(KeyShortcut.symbols(key: "\u{7F}", modifiers: .command) == "⌘⌦") // forward delete
         #expect(KeyShortcut.symbols(key: "\u{F728}", modifiers: []) == "⌦")
-        #expect(KeyShortcut.symbols(key: "\t", modifiers: .control) == "⌃Tab")
-        #expect(KeyShortcut.symbols(key: "\u{19}", modifiers: .control) == "⌃⇧Tab")
+        #expect(KeyShortcut.symbols(key: "\t", modifiers: .control) == "⌃⇥")
+        #expect(KeyShortcut.symbols(key: "\t", modifiers: [.control, .shift]) == "⌃⇧⇥")
+        #expect(KeyShortcut.symbols(key: "\u{19}", modifiers: .control) == "⌃⇧⇥")
+        #expect(KeyShortcut.symbols(key: "\r", modifiers: [.option, .shift]) == "⌥⇧↩")
         #expect(KeyShortcut.symbols(key: " ", modifiers: []) == "Space")
         #expect(KeyShortcut.symbols(key: "\r", modifiers: .command) == "⌘↩")
         #expect(KeyShortcut.symbols(key: "e", modifiers: .function) == "fn E")

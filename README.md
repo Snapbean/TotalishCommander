@@ -126,8 +126,8 @@ are not UTF-8 (old zips with umlauts), two names marked together that differ onl
 case, hard links whose target is missing from the archive, and encrypted files.
 
 Archives are read-only: nothing is added to, changed in or deleted from an existing archive. Inside one,
-F4, F6, ⇧F6, ⌃M, F7 and F8 say so instead of acting, and so do F5 / F6 when the other panel shows the
-inside of an archive. Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
+F4, F6, ⇧F6, ⌃M, F7 and F8 are switched off, and so are F5 / F6 when the other panel shows the
+inside of an archive; ⌘⌫ and the buttons of the function-key bar say why instead of acting. Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
 is inside an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
 this Mac only: Return on an archive on a remote machine asks you to copy it here first.
 
@@ -136,7 +136,8 @@ this Mac only: Return on an archive on a remote machine asks you to copy it here
 the path or name as you like. A name that does not end in `.zip` gets that ending. Packing runs in the
 transfer queue like a copy. The archive appears only when it is complete, so a cancelled or failed pack
 leaves nothing behind; if the name is taken by a file you are asked whether to replace it, and a folder
-of that name is never replaced. Both panels must show folders on this Mac.
+of that name is never replaced. Both panels must show folders on this Mac;
+otherwise Pack… is switched off.
 
 A file or folder with a line break in its name cannot be copied to or from a remote machine: the copy is
 refused with a message. Symbolic links are not sent to a remote machine, from a folder or out of an
@@ -192,8 +193,8 @@ is. `..` or Backspace leads back to the folder that was searched. ⌘R, and ever
 that was deleted, moved or renamed is no longer listed, and nothing new is added, as the search is not run
 again. Copying or moving several files with the same name from different folders puts them into one target
 folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M and
-⌥F5 say so instead of acting, F5 / F6 from the other panel have no target there, ⇧F2 and ⌃S are switched
-off, and F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the
+⌥F5 are switched off, and so are F5 / F6 from the other panel, which have no target there, and ⇧F2 and ⌃S;
+F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the
 results open in a new tab beside it (a moment later when the tab shows a remote folder or an archive,
 which is listed first). Results exist only in the tab they were fed to and are not restored
 at launch; such a tab comes back as the folder that was searched.
@@ -273,8 +274,11 @@ edit or delete lines and save, the app re-reads it the next time it is needed.
 The command palette (⌘K) lists everything in the menu bar, so every action and its shortcut can be found
 without this table. Matching is fuzzy: the letters you type must occur in that order, in the action's name or
 its menu (`mt` → Move to Trash…, `sbs` → Sort by Size, `dark` → Appearance › Dark). ↑/↓ pick another match,
-Return runs it, Esc closes. Actions that don't apply right now are greyed out (Rename… on `..`, Cancel Transfer
-with nothing running) or renamed (Move to Trash… becomes Delete Permanently… on a remote panel).
+Return runs it, Esc closes. Shortcuts are written with the menu's symbols (⇥ Tab, ↩ Return). Actions that don't
+apply right now are greyed out (Rename… on `..`, New Folder… inside an archive, Close Tab with a single tab,
+Cancel Transfer with nothing running) or renamed (Move to Trash… becomes Delete Permanently… on a remote
+panel, Lock Tab becomes Unlock Tab on a locked one); of equally good matches the ones that can be run come
+first. The palette is switched off while another sheet is open or the find window has the keyboard.
 
 View → Appearance switches between System (follow macOS), Light and Dark; the choice is remembered.
 
