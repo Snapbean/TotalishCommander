@@ -20,7 +20,12 @@ private func item(_ root: URL, _ path: String, size: Int64 = 1, at date: Date? =
 /// Compares a local left listing with a right one, given as paths with size and date.
 private func compare(_ left: [FileItem], _ right: [FileItem], right rightRoot: URL = localRight,
                      includeHidden: Bool = true) -> [Entry] {
-    DirectoryCompare.compare(left: left, in: localLeft, right: right, in: rightRoot, includeHidden: includeHidden)
+    try! DirectoryCompare.compare(left: left, in: localLeft, right: right, in: rightRoot, includeHidden: includeHidden)
+}
+
+/// Carries out `plan` as if the folders had been compared just now.
+private func perform(_ plan: DirectoryCompare.Plan, progress: TransferProgress = TransferProgress()) -> [TransferError] {
+    DirectoryCompare.perform(plan, compared: Date(), progress: progress)
 }
 
 private func summary(_ entries: [Entry]) -> [String] { entries.map { "\($0.path): \($0.difference)" } }
@@ -68,6 +73,7 @@ private func summary(_ entries: [Entry]) -> [String] { entries.map { "\($0.path)
         [])
     #expect(summary(entries) == ["empty: onlyLeft", "new: onlyLeft"])
     #expect(entries[1].leftSize == 42 && entries[1].rightSize == 0 && entries[0].leftSize == 0)
+    #expect(entries[1].contents.map(\.name) == ["a.txt", "sub", "b.txt"] && entries[0].contents.isEmpty)
 }
 
 @Test func aFileAgainstAFolderIsDifferentAndCannotBeCopied() {
@@ -97,7 +103,7 @@ private func summary(_ entries: [Entry]) -> [String] { entries.map { "\($0.path)
     #expect(compare(left, right, includeHidden: false).isEmpty)
 }
 
-@Test func remotePathsAndRootFolders() {
+@Test func remotePathsAndRootFolders() throws {
     let entries = compare([item(localLeft, "sub/"), item(localLeft, "sub/a b.txt")],
                           [item(remoteRight, "sub/"), item(remoteRight, "other.txt")], right: remoteRight)
     #expect(summary(entries) == ["other.txt: onlyRight", "sub/a b.txt: onlyLeft"])
@@ -106,7 +112,7 @@ private func summary(_ entries: [Entry]) -> [String] { entries.map { "\($0.path)
 
     // Both sides remote, one of them at the root of its machine.
     let root = URL.remote(host: "other", path: "/")
-    let remote = DirectoryCompare.compare(left: [item(root, "etc/"), item(root, "etc/hosts", size: 2)], in: root,
+    let remote = try DirectoryCompare.compare(left: [item(root, "etc/"), item(root, "etc/hosts", size: 2)], in: root,
                                           right: [item(remoteRight, "etc/"), item(remoteRight, "etc/hosts", size: 3)],
                                           in: remoteRight)
     #expect(summary(remote) == ["etc/hosts: different"])
@@ -115,13 +121,15 @@ private func summary(_ entries: [Entry]) -> [String] { entries.map { "\($0.path)
 
 // MARK: - Dates
 
-@Test func localDatesAreComparedToTheSecond() {
-    func difference(_ seconds: TimeInterval) -> DirectoryCompare.Difference? {
-        DirectoryCompare.difference(item(localLeft, "a", at: noon + seconds), item(localRight, "a"))
+/// FAT and exFAT keep dates in steps of two seconds: a copy there must not look older than its original.
+@Test func localDatesWithinTwoSecondsAreTheSame() {
+    func difference(_ seconds: TimeInterval, size: Int64 = 1) -> DirectoryCompare.Difference? {
+        DirectoryCompare.difference(item(localLeft, "a", size: size, at: noon + seconds), item(localRight, "a"))
     }
-    #expect(difference(0.4) == nil)
-    #expect(difference(1) == .newerLeft)
-    #expect(difference(-1) == .newerRight)
+    #expect(difference(0.4) == nil && difference(2) == nil && difference(-2) == nil)
+    #expect(difference(2.5) == .newerLeft)
+    #expect(difference(-2.5) == .newerRight)
+    #expect(difference(1, size: 2) == .different)
 }
 
 /// An SFTP listing shows minutes: a file uploaded at 12:00:59 is listed as 12:00 and must not look older.
@@ -182,7 +190,7 @@ private func summary(_ entries: [Entry]) -> [String] { entries.map { "\($0.path)
     #expect(plan.copies.map(\.source.url) == [localLeft.child("l.txt"), remoteRight.child("nl.txt")])
     #expect(plan.copies.map(\.target) == [remoteRight.child("l.txt"), localLeft.child("nl.txt")])
     #expect(plan.copies[0].existing == nil && plan.copies[1].existing?.url == localLeft.child("nl.txt"))
-    #expect(plan.deletes.map(\.url) == [localLeft.child("gone"), remoteRight.child("r 'x'.txt")])
+    #expect(plan.deletes.map(\.item.url) == [localLeft.child("gone"), remoteRight.child("r 'x'.txt")])
 
     #expect(DirectoryCompare.plan(entries, actions: entries.map { _ in .skip }).isEmpty)
     #expect(DirectoryCompare.plan([], actions: []).isEmpty)
@@ -216,7 +224,7 @@ private func defaults(_ entries: [Entry]) -> DirectoryCompare.Plan {
         "new folder: onlyRight", "newer left.txt: newerLeft", "newer right.txt: newerRight", "only left.txt: onlyLeft",
         "only right.txt: onlyRight", "other size.txt: different", "sub: onlyLeft",
     ])
-    let errors = DirectoryCompare.perform(defaults(entries))
+    let errors = perform(defaults(entries))
     #expect(errors.isEmpty, "\(errors)")
     #expect(s.read("right/only left.txt") == "L" && s.read("right/sub/deep/sp ace 'q' & co.txt") == "Q")
     #expect(s.read("left/only right.txt") == "R" && s.read("left/new folder/inner.txt") == "I")
@@ -232,7 +240,7 @@ private func defaults(_ entries: [Entry]) -> DirectoryCompare.Plan {
     try s.file("left/l.txt", "L"); try s.file("right/r.txt", "R")
     try setDate(s.file("left/n.txt", "old"), noon); try setDate(s.file("right/n.txt", "newer"), noon + 100)
     let entries = try DirectoryCompare.compare(left, right, includeHidden: true)
-    let errors = DirectoryCompare.perform(DirectoryCompare.plan(entries, actions: entries.map { $0.defaultAction(.leftToRight) }))
+    let errors = perform(DirectoryCompare.plan(entries, actions: entries.map { $0.defaultAction(.leftToRight) }))
     #expect(errors.isEmpty, "\(errors)")
     #expect(s.read("right/l.txt") == "L" && s.read("right/r.txt") == "R" && s.read("right/n.txt") == "newer")
     #expect(!s.exists("left/r.txt") && s.read("left/n.txt") == "old")
@@ -246,9 +254,143 @@ private func defaults(_ entries: [Entry]) -> DirectoryCompare.Plan {
     try s.file("left/b.txt", "B")
     let plan = defaults(try DirectoryCompare.compare(left, right, includeHidden: true))
     try s.file("right/a.txt", "edited meanwhile"); try s.file("right/b.txt", "appeared meanwhile")
-    let errors = DirectoryCompare.perform(plan)
+    let errors = perform(plan)
     #expect(errors.count == 2, "\(errors)")
     #expect(s.read("right/a.txt") == "edited meanwhile" && s.read("right/b.txt") == "appeared meanwhile")
+}
+
+// MARK: - What the comparison must not get wrong
+
+/// Stands in for the Trash, so that deleting local scratch files leaves nothing in the real one.
+private let trash: URL = {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tc-tests-trash-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    FileOperations.trashFolder.withLock { $0 = folder }
+    return folder
+}()
+
+/// A folder reached through a symlink lists its files under their real paths: they must still be
+/// found, not taken for missing (which would offer everything on the other side for deletion).
+@Test func aFolderReachedThroughASymlinkIsNotTakenForEmpty() throws {
+    let s = try Sandbox()
+    let right = try s.dir("right")
+    for side in ["real/left", "right"] {
+        try setDate(s.file(side + "/b.txt", "B"), noon); try setDate(s.file(side + "/sub/a.txt", "A"), noon)
+    }
+    try s.file("real/left/sub/only left.txt", "L")
+    let fm = FileManager.default
+    try fm.createSymbolicLink(at: s.root.appendingPathComponent("link"), withDestinationURL: s.root.appendingPathComponent("real"))
+    try fm.createSymbolicLink(at: s.root.appendingPathComponent("left link"),
+                              withDestinationURL: s.root.appendingPathComponent("real/left"))
+
+    // A symlink further up the path, and the folder itself being one.
+    let left = s.root.appendingPathComponent("link/left")
+    for left in [left, s.root.appendingPathComponent("left link")] {
+        #expect(summary(try DirectoryCompare.compare(left, right, includeHidden: true)) == ["sub/only left.txt: onlyLeft"])
+    }
+    // What the panels list (⇧F2): the same names, nothing to mark.
+    let shown = try DirectoryCompare.compare(left: DirectoryLister.list(left, showHidden: true), in: left,
+                                             right: DirectoryLister.list(right, showHidden: true), in: right)
+    #expect(shown.isEmpty, "\(summary(shown))")
+    let entries = try DirectoryCompare.compare(left, right, includeHidden: true)
+    #expect(perform(defaults(entries)).isEmpty)
+    #expect(s.read("right/sub/only left.txt") == "L")
+
+    // A listing that is not below its root is refused rather than taken for an empty folder.
+    #expect(throws: (any Error).self) {
+        try DirectoryCompare.compare(left: [item(localRight, "a.txt")], in: localLeft, right: [], in: localRight)
+    }
+}
+
+/// A subfolder that can't be read is not an empty one: its counterpart's files would look one-sided.
+@Test func anUnreadableFolderFailsTheComparison() throws {
+    let s = try Sandbox()
+    let left = try s.dir("left"), right = try s.dir("right")
+    try setDate(s.file("left/sub/x.txt", "X"), noon); try setDate(s.file("right/sub/x.txt", "X"), noon)
+    let locked = left.appendingPathComponent("sub").path
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked) }
+    for (a, b) in [(left, right), (right, left)] {
+        do {
+            let entries = try DirectoryCompare.compare(a, b, includeHidden: true)
+            Issue.record("compared an unreadable folder: \(summary(entries))")
+        } catch {
+            #expect(error.localizedDescription.contains("left/sub"), "\(error.localizedDescription)")
+        }
+    }
+}
+
+@Test func foldersInsideEachOtherCannotBeCompared() throws {
+    let s = try Sandbox()
+    let left = try s.dir("left"), right = try s.dir("right"), inner = try s.dir("left/inner")
+    let link = s.root.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: left)
+    #expect(DirectoryCompare.canCompare(left, right))
+    #expect(!DirectoryCompare.canCompare(left, left) && !DirectoryCompare.canCompare(left, inner))
+    #expect(!DirectoryCompare.canCompare(inner, left))
+    // The same folder, or one inside the other, by another path.
+    #expect(!DirectoryCompare.canCompare(link, left) && !DirectoryCompare.canCompare(left, link))
+    #expect(!DirectoryCompare.canCompare(link, inner) && !DirectoryCompare.canCompare(link.appendingPathComponent("inner"), left))
+    #expect(DirectoryCompare.canCompare(link, right))
+    // "/data/left2" is not inside "/data/left".
+    #expect(DirectoryCompare.canCompare(localLeft, URL(fileURLWithPath: "/data/left2")))
+    #expect(!DirectoryCompare.canCompare(remoteRight, remoteRight.child("sub")))
+    #expect(DirectoryCompare.canCompare(remoteRight, URL.remote(host: "other", path: "/srv/my data/sub")))
+    #expect(DirectoryCompare.canCompare(localLeft, .remote(host: "workserver", path: "/data/left/sub")))
+}
+
+/// Whether a comparison of `left` and `right` in a cancelled task stops with a cancellation.
+private func cancelledComparisonStops(_ left: URL, _ right: URL) async -> Bool {
+    await Task.detached {
+        withUnsafeCurrentTask { $0?.cancel() }
+        do {
+            _ = try DirectoryCompare.compare(left, right, includeHidden: true)
+            return false
+        } catch {
+            return error is CancellationError
+        }
+    }.value
+}
+
+@Test func aCancelledComparisonStops() async throws {
+    let s = try Sandbox()
+    let left = try s.dir("left"), right = try s.dir("right")
+    try s.file("left/a.txt"); try s.file("right/b.txt")
+    #expect(await cancelledComparisonStops(left, right))
+    #expect(try DirectoryCompare.compare(left, right, includeHidden: true).count == 2)
+}
+
+/// A folder set to delete in which, after the comparison, a file was added and another edited, both
+/// deep inside: those two stay, with the folders around them. The rest of what the preview showed goes,
+/// and so does a folder that is still as it was. `right` says where the right side is reached.
+private func checkAFolderDeleteKeepsWhatChanged(_ s: Sandbox, right side: (URL) -> URL) throws {
+    _ = trash
+    let left = try s.dir("left"), right = try s.dir("right")
+    for path in ["orphan/top.txt", "orphan/.hidden", "orphan/sub/x.txt", "orphan/sub/deep/edited.txt",
+                 "orphan/emptied/z.txt", "whole/a.txt", "whole/sub/b.txt"] {
+        try setDate(s.file("right/" + path, "old"), noon)
+    }
+    let entries = try DirectoryCompare.compare(left, side(right), includeHidden: false)
+    #expect(summary(entries) == ["orphan: onlyRight", "whole: onlyRight"])
+    #expect(entries[0].contents.count == 8 && entries[0].rightSize == 15)
+    let plan = DirectoryCompare.plan(entries, actions: [.delete, .delete])
+
+    try s.file("right/orphan/sub/deep/added.txt", "precious")
+    try s.file("right/orphan/sub/deep/edited.txt", "edited meanwhile")
+    let errors = perform(plan)
+    #expect(errors.count == 2, "\(errors)")
+    #expect(errors.map(\.message).sorted().map { String($0.split(separator: "/").last!) }
+        == ["added.txt appeared after the comparison, kept.", "edited.txt changed after the comparison, kept."])
+    #expect(s.read("right/orphan/sub/deep/added.txt") == "precious")
+    #expect(s.read("right/orphan/sub/deep/edited.txt") == "edited meanwhile")
+    for gone in ["orphan/top.txt", "orphan/.hidden", "orphan/sub/x.txt", "orphan/emptied", "whole"] {
+        #expect(!s.exists("right/" + gone), "\(gone) is still there")
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: left.path).isEmpty)
+}
+
+@Test func aLocalFolderDeleteKeepsWhatChangedAfterTheComparison() throws {
+    try checkAFolderDeleteKeepsWhatChanged(try Sandbox()) { $0 }
 }
 
 // MARK: - Over SFTP
@@ -289,7 +431,8 @@ private func defaults(_ entries: [Entry]) -> DirectoryCompare.Plan {
         let left = try s.dir("left"), right = try s.dir("right")
         try s.file("right/orphan 'a' & b.txt", "A"); try s.file("right/orphan folder/x.txt", "X")
         try s.file("right/changed.txt", "C"); try s.file("right/keep.txt", "K"); try s.file("right/grown/y.txt", "Y")
-        for name in ["orphan 'a' & b.txt", "orphan folder", "changed.txt", "keep.txt", "grown"] {
+        for name in ["orphan 'a' & b.txt", "orphan folder/x.txt", "orphan folder", "changed.txt", "keep.txt",
+                     "grown/y.txt", "grown"] {
             try setDate(right.appendingPathComponent(name), noon)
         }
         let entries = try DirectoryCompare.compare(left, remote(right), includeHidden: true)
@@ -300,12 +443,69 @@ private func defaults(_ entries: [Entry]) -> DirectoryCompare.Plan {
 
         let plan = DirectoryCompare.plan(entries, actions: [.delete, .delete, .skip, .delete, .delete])
         try s.file("right/changed.txt", "changed meanwhile"); try s.file("right/grown/added meanwhile.txt", "new")
-        let errors = DirectoryCompare.perform(plan)
+        let errors = perform(plan)
         #expect(errors.count == 2, "\(errors)")
         #expect(!s.exists("right/orphan 'a' & b.txt") && !s.exists("right/orphan folder"))
         #expect(s.read("right/changed.txt") == "changed meanwhile" && s.read("right/grown/added meanwhile.txt") == "new")
+        #expect(!s.exists("right/grown/y.txt")) // what the preview showed of the folder is gone
         #expect(s.read("right/keep.txt") == "K")
         #expect(try FileManager.default.contentsOfDirectory(atPath: left.path).isEmpty)
+    }
+
+    @Test func aRemoteFolderDeleteKeepsWhatChangedAfterTheComparison() throws {
+        try checkAFolderDeleteKeepsWhatChanged(try Sandbox(), right: remote)
+    }
+
+    /// A link is removed as the link it is: the folder it points at, outside the compared folders,
+    /// keeps its files. With F8 and with a synchronization, at the top and inside a deleted folder.
+    @Test func deletingARemoteLinkToAFolderLeavesTheFolderAlone() throws {
+        let s = try Sandbox()
+        let left = try s.dir("left"), right = try s.dir("right")
+        try s.file("outside/precious.txt", "P"); try s.file("outside/deep/also.txt", "A")
+        try setDate(s.file("right/folder/f.txt"), noon); try s.file("right/f8 folder/f.txt")
+        for name in ["link", "folder/inner link", "f8 link", "f8 folder/inner link"] {
+            let link = right.appendingPathComponent(name)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: s.root.appendingPathComponent("outside"))
+            var times = [timeval](repeating: timeval(tv_sec: Int(noon.timeIntervalSince1970), tv_usec: 0), count: 2)
+            #expect(lutimes(link.path, &times) == 0)
+        }
+        let f8 = Transfers.delete([remote(right).child("f8 link"), remote(right).child("f8 folder")])
+        #expect(f8.isEmpty, "\(f8)")
+
+        let entries = try DirectoryCompare.compare(left, remote(right), includeHidden: true)
+        #expect(summary(entries) == ["folder: onlyRight", "link: onlyRight"])
+        let errors = perform(DirectoryCompare.plan(entries, actions: [.delete, .delete]))
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: right.path).isEmpty)
+        #expect(s.read("outside/precious.txt") == "P" && s.read("outside/deep/also.txt") == "A")
+    }
+
+    /// A remote listing shows minutes: a file modified around the time of the comparison could change
+    /// again without its listed date moving, so it is neither overwritten nor deleted.
+    @Test func aRemoteFileTooFreshToTellIsKept() throws {
+        let s = try Sandbox()
+        let left = try s.dir("left"), right = try s.dir("right")
+        try setDate(s.file("left/a.txt", "mine"), noon)
+        try s.file("right/a.txt", "written just now"); try s.file("right/orphan.txt", "also just now")
+        try s.file("right/folder/inner.txt", "and this")
+        let entries = try DirectoryCompare.compare(left, remote(right), includeHidden: true)
+        #expect(summary(entries) == ["a.txt: newerRight", "folder: onlyRight", "orphan.txt: onlyRight"])
+        let errors = perform(DirectoryCompare.plan(entries, actions: [.copyToRight, .delete, .delete]))
+        #expect(errors.count == 3 && errors.allSatisfy { $0.message.contains("too recently") }, "\(errors)")
+        #expect(s.read("right/a.txt") == "written just now" && s.read("right/orphan.txt") == "also just now")
+        #expect(s.read("right/folder/inner.txt") == "and this")
+        // The same files on this Mac have exact dates: nothing holds a local delete back.
+        _ = trash
+        let local = try DirectoryCompare.compare(left, right, includeHidden: true)
+        #expect(perform(DirectoryCompare.plan(local, actions: [.skip, .delete, .delete])).isEmpty)
+        #expect(!s.exists("right/orphan.txt") && !s.exists("right/folder"))
+    }
+
+    @Test func aCancelledRemoteComparisonStops() async throws {
+        let s = try Sandbox()
+        let left = try s.dir("left"), right = try s.dir("right")
+        try s.file("right/b.txt")
+        #expect(await cancelledComparisonStops(remote(left), remote(right)))
     }
 
     @Test func aCancelledSynchronizationDeletesNothing() throws {
@@ -315,7 +515,7 @@ private func defaults(_ entries: [Entry]) -> DirectoryCompare.Plan {
         let entries = try DirectoryCompare.compare(left, remote(right), includeHidden: true)
         let progress = TransferProgress()
         progress.cancel()
-        let errors = DirectoryCompare.perform(DirectoryCompare.plan(entries, actions: [.delete]), progress: progress)
+        let errors = perform(DirectoryCompare.plan(entries, actions: [.delete]), progress: progress)
         #expect(errors.isEmpty, "\(errors)")
         #expect(s.read("right/orphan.txt") == "A")
     }
@@ -346,7 +546,7 @@ enum DirectoryCompareTests {
             "only right.txt: onlyRight", "sub/deep: onlyLeft", "sub/r.txt: onlyRight", "sub/ünïcode \"x\".txt: onlyLeft",
         ])
         let progress = TransferProgress()
-        let errors = DirectoryCompare.perform(defaults(entries), progress: progress)
+        let errors = perform(defaults(entries), progress: progress)
         #expect(errors.isEmpty, "\(errors)")
         #expect(progress.snapshot.totalBytes > 0 && progress.snapshot.doneBytes == progress.snapshot.totalBytes)
         #expect(s.read("right/only left.txt") == "L" && s.read("right/sub/deep/sp ace 'q' & co.txt") == "Q")
@@ -373,7 +573,7 @@ func remoteCompareAndSync() throws {
     // Seed the remote side from a local folder, with dates an hour apart from the left ones.
     try s.file("seed/only right.txt", "R"); try s.file("seed/sub/r 'x' & y.txt", "RR")
     try setDate(s.file("seed/newer left.txt", "old"), noon); try setDate(s.file("seed/newer right.txt", "newer"), noon + 3600)
-    try setDate(s.file("seed/same.txt", "S"), noon + 42); try s.file("seed/orphan.txt", "O")
+    try setDate(s.file("seed/same.txt", "S"), noon + 42); try setDate(s.file("seed/orphan.txt", "O"), noon)
     let seed = try FileManager.default.contentsOfDirectory(at: s.root.appendingPathComponent("seed"), includingPropertiesForKeys: nil)
     #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: seed, destination: remoteRoot), policy: .skip).isEmpty)
 
@@ -390,7 +590,7 @@ func remoteCompareAndSync() throws {
     var actions = entries.map { $0.defaultAction(.both) }
     #expect(!actions.contains(.delete))
     actions[4] = .delete
-    let errors = DirectoryCompare.perform(DirectoryCompare.plan(entries, actions: actions))
+    let errors = perform(DirectoryCompare.plan(entries, actions: actions))
     #expect(errors.isEmpty, "\(errors)")
     #expect(s.read("left/only right.txt") == "R" && s.read("left/sub/r 'x' & y.txt") == "RR")
     #expect(s.read("left/newer right.txt") == "newer" && !s.exists("left/orphan.txt"))

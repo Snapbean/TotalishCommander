@@ -135,6 +135,7 @@ public enum SFTP {
         var result: [FileItem] = []
         var level = [root]
         while !level.isEmpty {
+            try Task.checkCancellation()
             let out = try run(root.host!, level.map { "ls -lan \(quote($0.remotePath))" })
             let items = SFTPListing.parse(out, in: root)
             result += items

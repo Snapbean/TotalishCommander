@@ -25,6 +25,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private var lastMultiRename: (directory: URL, renames: [Rename])?
     /// A multi-rename or its undo is under way (dialog included): a second one has to wait.
     private var isMultiRenaming = false
+    /// The comparison that Synchronize Folders is waiting for, for cancelling it: there is one at a time.
+    var comparison: Task<Result<[DirectoryCompare.Entry], Error>, Never>?
     /// Visited folders, ranked for Go to Folder. Kept in a plain-text file the user may edit,
     /// so it is re-read before every use and written back after every change.
     private var history = VisitHistory()
@@ -382,11 +384,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         }
     }
 
-    /// ⌘.: stop the folder-size calculations, else cancel the most recently started copy/move, else the newest
-    /// command-bar command.
+    /// ⌘.: stop the comparison and the folder-size calculations, else cancel the most recently started
+    /// copy/move, else the newest command-bar command.
     @objc func cancelTransfer(_ sender: Any?) {
-        // The folder-size calculations go first: they are what the title bar says ⌘. cancels.
-        if cancelFolderSizes() || transfers.cancelNewest() { return }
+        // The comparison and the folder-size calculations go first: they are what the title bar says ⌘. cancels.
+        let stopped = [cancelComparison(), cancelFolderSizes()]
+        if stopped.contains(true) || transfers.cancelNewest() { return }
         // A cancelled transfer that is still winding down keeps ⌘. to itself: other work is only
         // cancelled when there are no transfers at all.
         if !transfers.jobs.isEmpty || !cancelCommand() { NSSound.beep() }
@@ -695,9 +698,10 @@ extension MainWindowController: NSMenuItemValidation {
             menuItem.title = resumes ? "Resume Transfer" : "Pause Transfer"
             return resumes || transfers.pausable != nil
         case #selector(cancelTransfer(_:)):
-            // ⌘. goes to the size calculations first, and the item says so.
-            menuItem.title = isCalculatingFolderSizes ? "Stop Folder Sizes" : "Cancel Transfer"
-            return isCalculatingFolderSizes || !transfers.jobs.isEmpty || !commandBar.running.isEmpty
+            // ⌘. goes to the comparison and the size calculations first, and the item says so.
+            menuItem.title = comparison != nil ? "Stop Comparing Folders"
+                : isCalculatingFolderSizes ? "Stop Folder Sizes" : "Cancel Transfer"
+            return comparison != nil || isCalculatingFolderSizes || !transfers.jobs.isEmpty || !commandBar.running.isEmpty
         case #selector(calculateFolderSizes(_:)):
             return !visibleFolders.isEmpty
         case #selector(compareFolders(_:)), #selector(synchronizeFolders(_:)):

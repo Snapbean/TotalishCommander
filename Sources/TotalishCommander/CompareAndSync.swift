@@ -4,27 +4,35 @@ import TotalishCore
 // MARK: - Compare (⇧F2) and synchronize (⌃S) the folders of the two panels
 
 extension MainWindowController {
-    /// Two folders can be compared when neither is the other one or lies inside it.
+    /// Two folders can be compared when neither is the other one or lies inside it, and no comparison
+    /// is under way.
     var canCompareFolders: Bool {
-        let a = left.directory, b = right.directory
-        guard a.isSameMachine(as: b) else { return true }
-        let x = a.isRemote ? a.remotePath : a.standardizedFileURL.path
-        let y = b.isRemote ? b.remotePath : b.standardizedFileURL.path
-        func slash(_ path: String) -> String { path.hasSuffix("/") ? path : path + "/" }
-        return !slash(x).hasPrefix(slash(y)) && !slash(y).hasPrefix(slash(x))
+        comparison == nil && DirectoryCompare.canCompare(left.directory, right.directory)
     }
 
     /// ⇧F2: marks, in each panel, the entries the other panel lacks or has in an older or different
-    /// version. Works on what the panels show, without looking into folders.
+    /// version. Works on the panels' listings, without looking into folders. What a quick filter hides
+    /// is compared too, so that it doesn't look missing in the other panel, but only shown rows are marked.
     @objc func compareFolders(_ sender: Any?) {
         guard canCompareFolders else { return NSSound.beep() }
-        let entries = DirectoryCompare.compare(left: left.items, in: left.directory,
-                                               right: right.items, in: right.directory)
-        left.setMarks(Set(entries.filter { $0.difference != .onlyRight && $0.difference != .newerRight }
-                              .compactMap(\.left?.url)))
-        right.setMarks(Set(entries.filter { $0.difference != .onlyLeft && $0.difference != .newerLeft }
-                               .compactMap(\.right?.url)))
-        if entries.isEmpty { showNoDifferences("The two panels show the same files.") }
+        do {
+            let entries = try DirectoryCompare.compare(left: left.allItems, in: left.directory,
+                                                       right: right.allItems, in: right.directory)
+            let marked = [
+                left.setMarks(Set(entries.filter { $0.difference != .onlyRight && $0.difference != .newerRight }
+                                      .compactMap(\.left?.url))),
+                right.setMarks(Set(entries.filter { $0.difference != .onlyLeft && $0.difference != .newerLeft }
+                                       .compactMap(\.right?.url))),
+            ]
+            if entries.isEmpty {
+                inform("No differences", "The two panels list the same names, with the same sizes and dates. "
+                    + "Folders were not looked into: Synchronize Folders (⌃S) compares what they hold.")
+            } else if !marked.contains(true) {
+                inform("Nothing to mark", "The panels differ only in entries that the quick filter hides.")
+            }
+        } catch {
+            showError(error.localizedDescription)
+        }
     }
 
     /// ⌃S: compares the two folders with everything below them, shows what would be copied where,
@@ -33,31 +41,44 @@ extension MainWindowController {
         guard canCompareFolders else { return NSSound.beep() }
         let leftRoot = left.directory, rightRoot = right.directory, includeHidden = left.showHidden
         let names = "\(leftRoot.displayPath) and \(rightRoot.displayPath)"
-        let activity = beginActivity("Comparing \(names) …")
+        let activity = beginActivity("Comparing \(names) … (⌘. cancels)")
+        let started = Date()
+        let work = Task.detached {
+            Result { try DirectoryCompare.compare(leftRoot, rightRoot, includeHidden: includeHidden) }
+        }
+        comparison = work
         Task {
-            let compared = await Task.detached {
-                Result { try DirectoryCompare.compare(leftRoot, rightRoot, includeHidden: includeHidden) }
-            }.value
+            let compared = await work.value
+            comparison = nil
             endActivity(activity)
+            guard !work.isCancelled else { return }
             switch compared {
             case .failure(let error):
                 showError(error.localizedDescription)
             case .success(let entries):
-                guard !entries.isEmpty else { return showNoDifferences("\(names) hold the same files.") }
+                guard !entries.isEmpty else { return inform("No differences", "\(names) hold the same files.") }
                 guard let plan = SyncDialog.run(entries, left: leftRoot, right: rightRoot), !plan.isEmpty else { return }
                 if !plan.deletes.isEmpty {
-                    let what = plan.deletes.count == 1 ? "\"\(plan.deletes[0].name)\"" : "\(plan.deletes.count) entries"
+                    let what = plan.deletes.count == 1 ? "\"\(plan.deletes[0].item.name)\"" : "\(plan.deletes.count) entries"
                     guard Dialogs.confirm(title: "Delete \(what)?", message: SyncDialog.deleteNote(leftRoot, rightRoot),
                                           confirm: "Delete", destructive: true) else { return }
                 }
-                enqueue(title: "Synchronizing \(names) …") { DirectoryCompare.perform(plan, progress: $0) }
+                enqueue(title: "Synchronizing \(names) …") {
+                    DirectoryCompare.perform(plan, compared: started, progress: $0)
+                }
             }
         }
     }
 
-    private func showNoDifferences(_ message: String) {
+    /// ⌘. stops the comparison under way, which ends at its next folder; false when there is none.
+    func cancelComparison() -> Bool {
+        comparison?.cancel()
+        return comparison != nil
+    }
+
+    private func inform(_ title: String, _ message: String) {
         let alert = NSAlert()
-        alert.messageText = "No differences"
+        alert.messageText = title
         alert.informativeText = message
         alert.runModal()
     }

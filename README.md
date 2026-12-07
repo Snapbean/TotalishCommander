@@ -39,7 +39,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘Z | Undo the last multi-rename |
 | F7 | New folder (`a/b/c` creates nested folders) |
 | F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
-| ⌘. | Stop the folder-size calculations; with none running, cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued either, the most recent command-bar command |
+| ⌘. | Stop the comparison for Synchronize and the folder-size calculations; with none running, cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued either, the most recent command-bar command |
 | ⌘P | Pause the running copy/move; when none is running, resume the first paused one (or click Pause / Resume on a progress bar) |
 | ⌥F1 / ⌥F2 | Go to, for the left / right panel: This Mac, volumes, Tailscale machines, visited folders, or a typed path |
 | ⌘R | Refresh |
@@ -116,12 +116,14 @@ replace a file created under that name in that instant.) If anything is in the w
 what was already renamed is put back; should that fail too, the message says which file now has which name.
 ⌘Z undoes the last multi-rename, in whatever folder it was, until the app quits.
 
-Compare (⇧F2) looks at what the two panels show, without going into folders, and replaces the marks in
+Compare (⇧F2) looks at the two panels' listings, without going into folders, and replaces the marks in
 both: in each panel, the entries that the other one doesn't have, that are newer than there, or that
 have the same date but another size. Files count as the same when size and modification date agree;
-contents are not read.
+contents are not read. A quick filter doesn't change what is compared (a file it hides is not missing),
+but only the rows that are shown get marked.
 
-Synchronize (⌃S) compares the two folders with everything below them and lists each difference with
+Synchronize (⌃S) compares the two folders with everything below them (⌘. stops that; a folder that
+can't be read stops it with a message, rather than counting as empty) and lists each difference with
 what will happen to it: → copy to the right, ← copy to the left, or skip. By default the missing and the
 older side get the other one's file, and files that differ in size only are skipped. Direction chooses
 Both ways, Left → Right or Right → Left (choosing one starts over from its defaults). In the list,
@@ -129,12 +131,16 @@ Both ways, Left → Right or Right → Left (choosing one starts over from its d
 selected entries. Nothing is changed before you press Synchronize, and nothing is ever deleted unless
 you set an entry to delete, which is possible for entries that exist on one side only and is asked
 about once more. Deleted local entries go to the Trash; remote ones are gone for good.
-A folder that exists on one side only is one entry, copied or deleted with all it holds. Names starting
+A folder that exists on one side only is one entry. Copying it takes all it holds when the copy runs,
+including a file added to it after the preview. Deleting it removes what the preview saw: a file added
+or changed inside it since stays, with the folders around it, and is listed at the end. A symlink is
+deleted as the link it is, never what it points at. Names starting
 with a dot are compared only while hidden files are shown (⌘⇧.). The synchronization is one transfer in
 the queue, with progress, Pause and Cancel like a copy; a cancel also stops it before anything is
 deleted. A file that changed or appeared at a target after the preview is not overwritten or deleted
-but listed at the end. Local dates are compared to the second, dates of remote files to the minute or
-day (see below). Both commands need two different folders, neither inside the other.
+but listed at the end. Local dates count as equal up to two seconds apart (FAT and exFAT volumes keep
+them no finer), dates of remote files are compared to the minute or day (see below). Both commands need
+two different folders, neither inside the other, also not by way of a symlink.
 
 The go-to list ranks the folders you visited by how often and how recently you opened them, like
 [zoxide](https://github.com/ajeetdsouza/zoxide): the words you type must occur in the path in that order,
@@ -180,6 +186,9 @@ and Windows (OpenSSH Server).
   this Mac's clock).
 - Compare (⇧F2) and Synchronize (⌃S) work local ↔ remote and remote ↔ remote, with dates compared at
   the same precision: a file changed within the same minute, at the same size, is not seen as different.
+  For the same reason Synchronize does not overwrite or delete a remote file that was modified within
+  about two minutes before the comparison, or later: its listed date could not show a change since.
+  Such files are listed at the end; compare again a little later.
 - F7, ⇧F6, ⌃M (with its undo) and F8 work remotely. Remote delete is permanent: there is no Trash over SFTP.
 - Folder sizes (Space, ⌥⇧Return) come from `du -skx` run on the machine over `ssh`, one folder at a time.
   Needs a POSIX-like shell and `du` there; on a machine without them (Windows) you get a message instead of a size.

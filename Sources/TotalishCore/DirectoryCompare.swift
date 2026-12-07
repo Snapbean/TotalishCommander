@@ -37,6 +37,9 @@ public enum DirectoryCompare {
         /// What copying the entry would transfer, in bytes, per side: a folder counts with all it holds.
         public let leftSize: Int64
         public let rightSize: Int64
+        /// Everything below a folder that exists on one side only, as it was listed (hidden names
+        /// included): a delete removes exactly this.
+        public let contents: [FileItem]
 
         /// A file on one side and a folder on the other: neither can replace the other.
         var isKindMismatch: Bool {
@@ -66,29 +69,50 @@ public enum DirectoryCompare {
         }
     }
 
-    /// Lists both folders with everything below them and compares them. Blocks (disk and network).
+    /// Two folders can be compared when neither is the other one or lies inside it, whatever symlinks
+    /// their local paths go through.
+    public static func canCompare(_ a: URL, _ b: URL) -> Bool {
+        guard a.isSameMachine(as: b) else { return true }
+        func slash(_ url: URL) -> String {
+            let path = Transfers.path(resolved(url))
+            return path.hasSuffix("/") ? path : path + "/"
+        }
+        return !slash(a).hasPrefix(slash(b)) && !slash(b).hasPrefix(slash(a))
+    }
+
+    /// A local folder by its real path, which is how its listing names what it holds.
+    private static func resolved(_ url: URL) -> URL {
+        url.isRemote ? url : url.resolvingSymlinksInPath()
+    }
+
+    /// Lists both folders with everything below them and compares them. Blocks (disk and network);
+    /// cancelling the task it runs in stops it. A folder that can't be read is an error, not an empty folder.
     /// Without `includeHidden`, names starting with a dot are left out on both sides.
     public static func compare(_ leftRoot: URL, _ rightRoot: URL, includeHidden: Bool) throws -> [Entry] {
-        compare(left: try tree(leftRoot), in: leftRoot, right: try tree(rightRoot), in: rightRoot,
-                includeHidden: includeHidden)
+        try compare(left: try tree(leftRoot), in: leftRoot, right: try tree(rightRoot), in: rightRoot,
+                    includeHidden: includeHidden)
     }
 
     private static func tree(_ root: URL) throws -> [FileItem] {
-        root.isRemote ? try SFTP.listTree(root) : try Transfers.localTree(root)
+        // Resolved: a walk doesn't start at a folder that is itself a symlink.
+        root.isRemote ? try SFTP.listTree(root) : try Transfers.localTree(resolved(root), strict: true)
     }
 
     /// The differences between two listings, in path order. A listing holds the entries below its root,
     /// at any depth; folders that exist on both sides are looked into, as far as the listings go.
+    /// Throws when a listing names something that is not below its root.
     public static func compare(left: [FileItem], in leftRoot: URL, right: [FileItem], in rightRoot: URL,
-                               includeHidden: Bool = true) -> [Entry] {
+                               includeHidden: Bool = true) throws -> [Entry] {
+        let leftRoot = resolved(leftRoot), rightRoot = resolved(rightRoot)
         var entries: [Entry] = []
-        walk("", leftRoot, rightRoot, Listing(left, includeHidden), Listing(right, includeHidden), into: &entries)
+        walk("", leftRoot, rightRoot, try Listing(left, below: leftRoot, includeHidden),
+             try Listing(right, below: rightRoot, includeHidden), into: &entries)
         return entries
     }
 
     private static func walk(_ folder: String, _ leftDir: URL, _ rightDir: URL, _ left: Listing, _ right: Listing,
                              into entries: inout [Entry]) {
-        let l = left.children(of: leftDir), r = right.children(of: rightDir)
+        let l = left.children(in: folder), r = right.children(in: folder)
         let names = Set(l.keys).union(r.keys).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         for name in names {
             let a = l[name], b = r[name]
@@ -105,9 +129,12 @@ public enum DirectoryCompare {
                 difference = found
             case (nil, nil): continue
             }
-            entries.append(Entry(path: folder + name, leftURL: a?.url ?? leftDir.child(name),
+            let path = folder + name
+            entries.append(Entry(path: path, leftURL: a?.url ?? leftDir.child(name),
                                  rightURL: b?.url ?? rightDir.child(name), left: a, right: b, difference: difference,
-                                 leftSize: a.map(left.size) ?? 0, rightSize: b.map(right.size) ?? 0))
+                                 leftSize: a.map { left.size(of: $0, at: path) } ?? 0,
+                                 rightSize: b.map { right.size(of: $0, at: path) } ?? 0,
+                                 contents: b == nil ? left.contents(of: path) : a == nil ? right.contents(of: path) : []))
         }
     }
 
@@ -123,32 +150,48 @@ public enum DirectoryCompare {
 
     /// Compares modification dates no more precisely than both sides know them: an SFTP listing shows
     /// minutes, or only the day (`isDateOnly`), so with a remote side the dates are cut to that before
-    /// they are compared, and a copy never looks newer than its original. Two local files are compared
-    /// to the second.
+    /// they are compared, and a copy never looks newer than its original. Two local files count as
+    /// equally old up to two seconds apart: FAT and exFAT volumes keep dates in steps of two seconds.
     static func dateOrder(_ a: FileItem, _ b: FileItem) -> ComparisonResult {
         guard let x = a.modified, let y = b.modified else { return .orderedSame }
-        let unit: Calendar.Component = a.isDateOnly || b.isDateOnly ? .day
-            : a.url.isRemote || b.url.isRemote ? .minute : .second
         let calendar = Calendar.current
-        func cut(_ date: Date) -> Date { calendar.dateInterval(of: unit, for: date)?.start ?? date }
-        return cut(x).compare(cut(y))
+        func cut(_ date: Date, to unit: Calendar.Component) -> Date { calendar.dateInterval(of: unit, for: date)?.start ?? date }
+        if a.isDateOnly || b.isDateOnly { return cut(x, to: .day).compare(cut(y, to: .day)) }
+        if a.url.isRemote || b.url.isRemote { return cut(x, to: .minute).compare(cut(y, to: .minute)) }
+        return abs(x.timeIntervalSince(y)) <= 2 ? .orderedSame : x.compare(y)
     }
 
-    /// One side's listing, by folder.
+    /// One side's listing, by folder. Folders are named by their path below the root ("", "sub/",
+    /// "sub/deep/"), not by their URL: a root can be reached by more than one path.
     private struct Listing {
-        private let byParent: [String: [FileItem]]
+        private let byFolder: [String: [FileItem]]
+        private let includeHidden: Bool
 
-        init(_ items: [FileItem], _ includeHidden: Bool) {
-            let listed = items.filter { !$0.isParentLink && (includeHidden || !$0.name.hasPrefix(".")) }
-            byParent = Dictionary(grouping: listed) { Transfers.path($0.url.parentDirectory ?? $0.url) }
+        init(_ items: [FileItem], below root: URL, _ includeHidden: Bool) throws {
+            self.includeHidden = includeHidden
+            let base = Transfers.path(root), prefix = base.hasSuffix("/") ? base : base + "/"
+            byFolder = try Dictionary(grouping: items.filter { !$0.isParentLink }) { item in
+                let path = Transfers.path(item.url)
+                guard path.hasPrefix(prefix) else {
+                    throw SFTPError(message: "Cannot compare: \(item.url.displayPath) is not in \(root.displayPath).")
+                }
+                let folder = (String(path.dropFirst(prefix.count)) as NSString).deletingLastPathComponent
+                return folder.isEmpty ? "" : folder + "/"
+            }
         }
 
-        func children(of url: URL) -> [String: FileItem] {
-            Dictionary((byParent[Transfers.path(url)] ?? []).map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        func children(in folder: String) -> [String: FileItem] {
+            let listed = (byFolder[folder] ?? []).filter { includeHidden || !$0.name.hasPrefix(".") }
+            return Dictionary(listed.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         }
 
-        func size(of item: FileItem) -> Int64 {
-            item.isDirectory ? children(of: item.url).values.reduce(0) { $0 + size(of: $1) } : item.size
+        /// Everything below the folder at `path`, hidden names included.
+        func contents(of path: String) -> [FileItem] {
+            (byFolder[path + "/"] ?? []).flatMap { [$0] + ($0.isDirectory ? contents(of: path + "/" + $0.name) : []) }
+        }
+
+        func size(of item: FileItem, at path: String) -> Int64 {
+            item.isDirectory ? contents(of: path).reduce(0) { $0 + ($1.isDirectory ? 0 : $1.size) } : item.size
         }
     }
 
@@ -163,9 +206,14 @@ public enum DirectoryCompare {
             public let existing: FileItem?
         }
 
+        /// An entry to remove, as it was when the folders were compared: for a folder, with all it held.
+        public struct Delete: Sendable {
+            public let item: FileItem
+            public let contents: [FileItem]
+        }
+
         public var copies: [Copy] = []
-        /// Entries to remove, as they were when the folders were compared.
-        public var deletes: [FileItem] = []
+        public var deletes: [Delete] = []
 
         public var isEmpty: Bool { copies.isEmpty && deletes.isEmpty }
     }
@@ -181,7 +229,7 @@ public enum DirectoryCompare {
             case .copyToLeft:
                 plan.copies.append(.init(source: entry.right!, target: entry.leftURL, existing: entry.left))
             case .delete:
-                plan.deletes.append(entry.left ?? entry.right!)
+                plan.deletes.append(.init(item: entry.left ?? entry.right!, contents: entry.contents))
             case .skip:
                 break
             }
@@ -192,30 +240,93 @@ public enum DirectoryCompare {
     /// Carries out `plan` as one transfer: the copies first, then the deletes (local ones go to the
     /// Trash, remote ones are permanent). A cancel stops it before anything is deleted.
     /// What is at a target, or is to be deleted, must still be what the comparison saw: a file that
-    /// changed or appeared since is left alone and reported. Blocks; returns what went wrong.
-    public static func perform(_ plan: Plan, progress: TransferProgress = TransferProgress()) -> [TransferError] {
-        let choices = Dictionary(plan.copies.compactMap { copy in
+    /// changed or appeared since is left alone and reported. So is a remote file modified within about
+    /// two minutes of `compared`, when the folders were listed: its listed date would not show a later
+    /// change (`Transfers.changesShow`). Blocks; returns what went wrong.
+    public static func perform(_ plan: Plan, compared: Date,
+                               progress: TransferProgress = TransferProgress()) -> [TransferError] {
+        var errors: [TransferError] = []
+        let copies = plan.copies.filter { copy in
+            guard let existing = copy.existing, !Transfers.changesShow(in: existing, listed: compared) else { return true }
+            errors.append(kept(existing.url, tooFresh))
+            return false
+        }
+        let choices = Dictionary(copies.compactMap { copy in
             copy.existing.map { (copy.target, ConflictChoice(policy: .overwrite, existing: $0)) }
         }, uniquingKeysWith: { first, _ in first })
-        var errors = Transfers.transfer(.copy, plan: plan.copies.map { ($0.source.url, $0.target) }, policy: .skip,
-                                        choices: choices, progress: progress)
-        for seen in plan.deletes {
+        errors += Transfers.transfer(.copy, plan: copies.map { ($0.source.url, $0.target) }, policy: .skip,
+                                     choices: choices, progress: progress)
+        for delete in plan.deletes {
             do {
                 try progress.waitWhilePaused()
-                let now = try Transfers.item(at: seen.url)
-                guard let now, now.size == seen.size, now.modified == seen.modified,
-                      now.isDirectory == seen.isDirectory else {
-                    let problem = now == nil ? "no longer exists" : "changed after you chose to delete it"
-                    errors.append(TransferError(source: seen.url, message: "\(seen.url.displayPath) \(problem), skipped."))
-                    continue
-                }
-                errors += Transfers.delete([seen.url])
+                try remove(delete, compared: compared, errors: &errors)
             } catch is TransferCancelled {
                 break
             } catch {
-                errors.append(TransferError(source: seen.url, message: error.localizedDescription))
+                errors.append(TransferError(source: delete.item.url, message: error.localizedDescription))
             }
         }
         return errors
+    }
+
+    private static let tooFresh = "was modified too recently to tell whether it changed after the comparison"
+
+    private static func kept(_ url: URL, _ why: String) -> TransferError {
+        TransferError(source: url, message: "\(url.displayPath) \(why), kept.")
+    }
+
+    /// Why `now` must not be removed as `seen`, the entry the comparison listed; nil when it still is
+    /// that entry. A folder only has to be a folder still: what it holds is checked file by file.
+    private static func objection(to now: FileItem, seen: FileItem, compared: Date) -> String? {
+        if now.isDirectory != seen.isDirectory || now.isSymlink != seen.isSymlink
+            || (!seen.isDirectory && (now.size != seen.size || now.modified != seen.modified)) {
+            return "changed after the comparison"
+        }
+        return seen.isDirectory || Transfers.changesShow(in: seen, listed: compared) ? nil : tooFresh
+    }
+
+    /// Removes an entry that exists on one side only, as far as it still is what the comparison listed.
+    /// Of a folder, the files that are as they were listed go, and then the folders that are empty: a
+    /// file that was added or changed since stays, with the folders around it, and is reported.
+    private static func remove(_ delete: Plan.Delete, compared: Date, errors: inout [TransferError]) throws {
+        let seen = delete.item
+        guard let now = try Transfers.item(at: seen.url) else {
+            errors.append(TransferError(source: seen.url, message: "\(seen.url.displayPath) no longer exists, skipped."))
+            return
+        }
+        if let problem = objection(to: now, seen: seen, compared: compared) {
+            errors.append(kept(seen.url, problem))
+            return
+        }
+        guard seen.isDirectory else {
+            errors += Transfers.delete([seen.url])
+            return
+        }
+
+        let listed = Dictionary(delete.contents.map { (Transfers.path($0.url), $0) }, uniquingKeysWith: { first, _ in first })
+        var files: [URL] = [], folders = [seen.url], complete = true
+        for item in try tree(seen.url) { // parents come before what they hold
+            let problem = listed[Transfers.path(item.url)].map { objection(to: item, seen: $0, compared: compared) }
+                ?? "appeared after the comparison"
+            if let problem {
+                errors.append(kept(item.url, problem))
+                complete = false
+            } else if item.isDirectory {
+                folders.append(item.url)
+            } else {
+                files.append(item.url)
+            }
+        }
+        if seen.url.isRemote {
+            // "-": a folder that still holds something stays. With nothing kept, one that stays is an error.
+            let rmdir = complete ? "rmdir" : "-rmdir"
+            try SFTP.run(seen.url.host!, files.map { "rm \(SFTP.quote($0.remotePath))" }
+                + folders.reversed().map { "\(rmdir) \(SFTP.quote($0.remotePath))" })
+        } else if complete {
+            errors += Transfers.delete([seen.url]) // to the Trash in one piece
+        } else {
+            errors += FileOperations.trash(files)
+            for folder in folders.reversed() { rmdir(folder.path) } // fails, as it should, when not empty
+        }
     }
 }

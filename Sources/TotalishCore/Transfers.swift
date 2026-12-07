@@ -394,18 +394,30 @@ public enum Transfers {
         return modified < listed.addingTimeInterval(-120)
     }
 
-    static func localTree(_ dir: URL) throws -> [FileItem] {
+    /// Everything below `dir`. What can't be read is left out, unless `strict`: then it is an error
+    /// that names it, so that an unreadable folder is not taken for an empty one.
+    static func localTree(_ dir: URL, strict: Bool = false) throws -> [FileItem] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
-        guard let walker = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: keys) else {
-            throw SFTPError(message: "Cannot read \(dir.path)")
+        var failure: Error?
+        let walker = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: keys) { url, error in
+            failure = failure ?? SFTPError(message: "Cannot read \(url.path): \(error.localizedDescription)")
+            return !strict
         }
-        return walker.compactMap { element in
-            guard let url = element as? URL, let v = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+        guard let walker else { throw SFTPError(message: "Cannot read \(dir.path)") }
+        var items: [FileItem] = []
+        while let url = walker.nextObject() as? URL {
+            try Task.checkCancellation()
+            guard let v = try? url.resourceValues(forKeys: Set(keys)) else {
+                if strict { throw SFTPError(message: "Cannot read \(url.path)") }
+                continue
+            }
             let isLink = v.isSymbolicLink ?? false
-            return FileItem(url: url, name: url.lastPathComponent, isDirectory: (v.isDirectory ?? false) && !isLink,
-                            isHidden: false, size: Int64(v.fileSize ?? 0), modified: v.contentModificationDate,
-                            isSymlink: isLink)
+            items.append(FileItem(url: url, name: url.lastPathComponent, isDirectory: (v.isDirectory ?? false) && !isLink,
+                                  isHidden: false, size: Int64(v.fileSize ?? 0), modified: v.contentModificationDate,
+                                  isSymlink: isLink))
         }
+        if strict, let failure { throw failure }
+        return items
     }
 
     /// Comparable path for either kind of URL.
@@ -470,12 +482,17 @@ public enum Transfers {
     }
 
     /// F8: local items go to the Trash, remote ones are deleted permanently.
+    /// A symlink is removed as the link it is, whatever it points at: what a remote entry is comes from
+    /// its listing, never from following it.
     public static func delete(_ urls: [URL]) -> [TransferError] {
         let local = urls.filter { !$0.isRemote }
         var errors = FileOperations.trash(local)
         for url in urls where url.isRemote {
             do {
-                try SFTP.remove(url, isDirectory: try SFTP.isDirectory(url))
+                guard let item = try SFTP.item(at: url) else {
+                    throw SFTPError(message: "\(url.displayPath) no longer exists.")
+                }
+                try SFTP.remove(url, isDirectory: item.isDirectory)
             } catch {
                 errors.append(TransferError(source: url, message: error.localizedDescription))
             }

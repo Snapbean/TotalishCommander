@@ -24,7 +24,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// The rows shown: the listing narrowed by the quick filter.
     private(set) var items: [FileItem] = []
     /// The whole listing of `directory`, including what the quick filter hides.
-    private var allItems: [FileItem] = []
+    private(set) var allItems: [FileItem] = []
     private(set) var filter = ""
     private(set) var marked: Set<URL> = []
     var showHidden = false
@@ -335,12 +335,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         updateStatus()
     }
 
-    /// Marks exactly `urls` among the visible entries (compare folders).
-    func setMarks(_ urls: Set<URL>) {
+    /// Marks exactly `urls` among the visible entries (compare folders); false when none of them is visible.
+    func setMarks(_ urls: Set<URL>) -> Bool {
+        let shown = urls.intersection(items.map(\.url))
         marked.subtract(items.map(\.url))
-        marked.formUnion(urls)
+        marked.formUnion(shown)
         table.reloadData()
         updateStatus()
+        return !shown.isEmpty
     }
 
     // MARK: - Quick filter

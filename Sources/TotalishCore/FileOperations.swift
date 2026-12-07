@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum TransferKind: Sendable {
     case copy, move
@@ -65,12 +66,20 @@ struct FileCopy {
 }
 
 public enum FileOperations {
+    /// Test seam, unset unless a test sets it (the app never does): a folder that takes the place of
+    /// the Trash, so that tests of deletes leave nothing in the real one.
+    static let trashFolder = OSAllocatedUnfairLock<URL?>(initialState: nil)
+
     /// Moves items to the Trash.
     @discardableResult
     public static func trash(_ urls: [URL]) -> [TransferError] {
         urls.compactMap { url in
             do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                if let folder = trashFolder.withLock({ $0 }) {
+                    try FileManager.default.moveItem(at: url, to: folder.appendingPathComponent(UUID().uuidString))
+                } else {
+                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                }
                 return nil
             } catch {
                 return TransferError(source: url, message: error.localizedDescription)
