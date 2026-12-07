@@ -103,7 +103,11 @@ private func du(_ folder: URL) throws -> Int64? {
 @Test func cancellingStopsAWalkUnderWay() {
     // A tree that takes seconds to walk; nothing in it is opened.
     let progress = TransferProgress()
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { progress.cancel() }
+    // On a thread of its own: the shared queues can be busy for seconds while other tests wait on them.
+    Thread.detachNewThread {
+        Thread.sleep(forTimeInterval: 0.05)
+        progress.cancel()
+    }
     let start = Date()
     #expect(throws: TransferCancelled.self) { try FolderSize.measure(URL(fileURLWithPath: "/System/Library"), progress: progress) }
     #expect(Date().timeIntervalSince(start) < 3)
