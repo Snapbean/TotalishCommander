@@ -104,7 +104,8 @@ of that name is never replaced. Both panels must show folders on this Mac.
 A file or folder with a line break in its name cannot be copied to or from a remote machine: the copy is
 refused with a message. Symbolic links are not sent to a remote machine, from a folder or out of an
 archive: SFTP would send the file a link points at instead. Each is listed when the transfer ends, and
-the other files are copied.
+the other files are copied. A link that is not sent replaces nothing at the target, and a move leaves it
+where it is, in its folder.
 
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
 several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces
@@ -221,6 +222,9 @@ and Windows (OpenSSH Server).
 - "Overwrite if Newer" compares to the minute with remote files, the precision of an SFTP listing,
   and to the day where the listing shows no time (files older than half a year, or dated ahead of
   this Mac's clock).
+- Overwriting a remote file is not done in one step: the old file is gone once the new one is being
+  sent, so a transfer cancelled in the middle of that file leaves neither (the incomplete file is
+  removed). Out of an archive the old remote file stays until the upload of that very file begins.
 - Compare (⇧F2) and Synchronize (⌃S) work local ↔ remote and remote ↔ remote, with dates compared at
   the same precision: a file changed within the same minute, at the same size, is not seen as different.
   For the same reason Synchronize does not overwrite or delete a remote file that was modified within

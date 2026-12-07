@@ -199,6 +199,12 @@ public enum Transfers {
                 throw SFTPError(message: "Cannot copy or move a folder into itself.")
             }
         }
+        // Decided before anything at the target is touched: a link is not sent (see `SFTP.upload`), so
+        // it must not cost the file it would have replaced, nor be removed by a move.
+        if source.isSymlink, !src.isRemote, target.isRemote {
+            progress.skip(source.size * weight)
+            throw SFTPError(message: SFTP.linkRefusal)
+        }
 
         if let existing = try item(at: target) {
             if source.isDirectory && existing.isDirectory {
@@ -265,15 +271,19 @@ public enum Transfers {
             progress.skip(tree.size(of: source) * weight)
             return
         }
-        errors += try copyFresh(source, in: tree, to: target, progress: progress, unpacking: &unpacking)
-        if kind == .move { try removeCopied(source, in: tree, errors: &errors) }
+        let unsent = try copyFresh(source, in: tree, to: target, progress: progress, unpacking: &unpacking)
+        errors += unsent
+        if kind == .move { try removeCopied(source, in: tree, except: Set(unsent.map { path($0.source) }), errors: &errors) }
     }
 
     /// After a move's copy: removes what was copied, which is the inventory, not whatever is in the
-    /// source now. A file that changed since (e.g. edited during a pause, after it was copied) is kept
-    /// and reported; a folder that still has content stays, with that content.
-    private static func removeCopied(_ source: FileItem, in tree: Tree, errors: inout [TransferError]) throws {
-        let (dirs, files) = tree.layout(source, at: source.url)
+    /// source now, and not what the copy left out (`unsent`, by path). A file that changed since (e.g.
+    /// edited during a pause, after it was copied) is kept and reported; a folder that still has content
+    /// stays, with that content.
+    private static func removeCopied(_ source: FileItem, in tree: Tree, except unsent: Set<String>,
+                                     errors: inout [TransferError]) throws {
+        let (dirs, allFiles) = tree.layout(source, at: source.url)
+        let files = allFiles.filter { !unsent.contains(path($0.from)) }
         // One fresh look at the source.
         var current: [String: FileItem] = [:]
         if source.url.isRemote, source.isDirectory {

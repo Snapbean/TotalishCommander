@@ -789,6 +789,135 @@ func packsMarkedEntriesIntoANewArchive(name: String) throws {
             == s.root.appendingPathComponent("home/.ssh/id_key").path)
     }
 
+    /// A move removes a source file only when that file was sent: a link is not, so it stays, and so
+    /// does the folder it is in.
+    @Test func aMoveToARemoteMachineKeepsTheLinksItCouldNotSend() throws {
+        let s = try Sandbox()
+        let fm = FileManager.default
+        let secret = try s.file("home/secret.txt", "SECRET")
+        try s.file("home/folder/in.txt", "in")
+        let remote = URL.remote(host: SFTP.loopbackHost, path: try s.dir("remote").path)
+
+        // A folder that is new at the target.
+        try s.file("src/top/ok.txt", "ok")
+        try s.file("src/top/sub/also.txt", "also")
+        let top = s.root.appendingPathComponent("src/top")
+        try fm.createSymbolicLink(atPath: top.appendingPathComponent("link.txt").path, withDestinationPath: secret.path)
+        try fm.createSymbolicLink(atPath: top.appendingPathComponent("dirlink").path,
+                                  withDestinationPath: s.root.appendingPathComponent("home/folder").path)
+        try fm.createSymbolicLink(atPath: top.appendingPathComponent("sub/dangling").path, withDestinationPath: "/nonexistent/x")
+        var errors = Transfers.transfer(.move, plan: [(top, remote.child("top"))], policy: .skip)
+        #expect(errors.count == 3 && errors.allSatisfy { $0.message.contains("Symbolic links") }, "\(errors)")
+        #expect(s.read("remote/top/ok.txt") == "ok" && s.read("remote/top/sub/also.txt") == "also")
+        #expect(try fm.subpathsOfDirectory(atPath: top.path).sorted() == ["dirlink", "link.txt", "sub", "sub/dangling"])
+        #expect(try fm.destinationOfSymbolicLink(atPath: top.appendingPathComponent("link.txt").path) == secret.path)
+        #expect(try fm.subpathsOfDirectory(atPath: s.root.appendingPathComponent("remote/top").path).sorted()
+            == ["ok.txt", "sub", "sub/also.txt"])
+
+        // A single link.
+        let single = s.root.appendingPathComponent("single-link")
+        try fm.createSymbolicLink(atPath: single.path, withDestinationPath: secret.path)
+        errors = Transfers.transfer(.move, plan: [(single, remote.child("single-link"))], policy: .skip)
+        #expect(errors.count == 1 && errors[0].message.contains("Symbolic links"), "\(errors)")
+        #expect(try fm.destinationOfSymbolicLink(atPath: single.path) == secret.path)
+        #expect(!s.exists("remote/single-link"))
+
+        // Merged into a folder that exists at the target.
+        try s.file("src2/top/ok2.txt", "ok2")
+        let top2 = s.root.appendingPathComponent("src2/top")
+        try fm.createSymbolicLink(atPath: top2.appendingPathComponent("link2.txt").path, withDestinationPath: secret.path)
+        errors = Transfers.transfer(.move, plan: [(top2, remote.child("top"))], policy: .skip)
+        #expect(errors.count == 1 && errors[0].source.lastPathComponent == "link2.txt", "\(errors)")
+        #expect(s.read("remote/top/ok2.txt") == "ok2" && !s.exists("remote/top/link2.txt"))
+        #expect(try fm.contentsOfDirectory(atPath: top2.path) == ["link2.txt"])
+        #expect(s.read("home/secret.txt") == "SECRET" && s.read("home/folder/in.txt") == "in")
+    }
+
+    /// A link that is not sent must not cost the remote file it was to replace.
+    @Test func overwritingWithALinkKeepsTheRemoteFile() throws {
+        let s = try Sandbox()
+        let fm = FileManager.default
+        let real = try s.file("home/real.txt", "REAL")
+        let link = try s.dir("src").appendingPathComponent("report.txt")
+        try fm.createSymbolicLink(atPath: link.path, withDestinationPath: real.path)
+        let old = Date().addingTimeInterval(-2 * 86_400)
+        for policy in [ConflictPolicy.overwrite, .overwriteIfNewer] {
+            let folder = try s.dir("remote-\(policy)")
+            let existing = try s.file("remote-\(policy)/report.txt", "remote precious")
+            try fm.setAttributes([.modificationDate: old], ofItemAtPath: existing.path)
+            let plan = try Transfers.plan(sources: [link], destination: .remote(host: SFTP.loopbackHost, path: folder.path))
+            let choices = try #require(Transfers.resolve(try Transfers.conflicts(in: plan)) { _, _ in (policy, true) })
+            #expect(choices.count == 1)
+            for kind in [TransferKind.copy, .move] {
+                let errors = Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices)
+                #expect(errors.count == 1 && errors[0].message.contains("Symbolic links"), "\(errors)")
+                #expect(s.read("remote-\(policy)/report.txt") == "remote precious")
+                #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == real.path)
+            }
+        }
+
+        // The same through Synchronize, which overwrites what the comparison saw.
+        let folder = try s.dir("synced")
+        let existing = try s.file("synced/report.txt", "remote precious")
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: existing.path)
+        let target = URL.remote(host: SFTP.loopbackHost, path: folder.path).child("report.txt")
+        let copy = DirectoryCompare.Plan.Copy(source: try #require(try Transfers.item(at: link)), target: target,
+                                              existing: try #require(try Transfers.item(at: target)))
+        let errors = DirectoryCompare.perform(.init(copies: [copy]), compared: Date())
+        #expect(errors.count == 1 && errors[0].message.contains("Symbolic links"), "\(errors)")
+        #expect(s.read("synced/report.txt") == "remote precious")
+    }
+
+    /// tar is killed in the middle of a file that is only put in place when tar is done (the target of
+    /// a hard link): the part that was unpacked replaces nothing.
+    @Test(arguments: [false, true])
+    func aFileHeldUntilTarIsDoneReplacesNothingWhenTarDies(remote: Bool) throws {
+        let s = try Sandbox()
+        // bzip2, which tar takes about a second to unpack 32 MB of: time enough to find and kill it.
+        let big = try s.dir("src").appendingPathComponent("big.bin")
+        var block = Data((0..<1_048_576).map { _ in UInt8.random(in: 0...255) }), content = Data()
+        for index in 0..<32 {
+            block[0] = UInt8(index)
+            content += block
+        }
+        try content.write(to: big)
+        try FileManager.default.linkItem(at: big, to: big.deletingLastPathComponent().appendingPathComponent("link.bin"))
+        let archive = s.root.appendingPathComponent("held.tar.bz2")
+        try run("/usr/bin/tar", ["-cjf", archive.path, big.lastPathComponent, "link.bin"], in: big.deletingLastPathComponent())
+        let names = [big.lastPathComponent, "link.bin"]
+        for name in names { try s.file("target/" + name, "old " + name) }
+        let folder = s.root.appendingPathComponent("target")
+        let target = remote ? URL.remote(host: SFTP.loopbackHost, path: folder.path) : folder
+        let plan: Transfers.Plan = names.map { (URL.archive(archive).child($0), target.child($0)) }
+        let choices = try overwriteAll(plan)
+        let finished = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var errors: [TransferError] = []
+        DispatchQueue.global().async {
+            errors = Transfers.transfer(.copy, plan: plan, policy: .skip, choices: choices)
+            finished.signal()
+        }
+        // The tar that unpacks this archive, once it has begun the big file.
+        let deadline = Date().addingTimeInterval(30)
+        var pid: pid_t?
+        while pid == nil, Date() < deadline {
+            usleep(500)
+            let pgrep = Process(), out = Pipe()
+            pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            pgrep.arguments = ["-f", "tar -xvf \(archive.path)"]
+            pgrep.standardOutput = out
+            try pgrep.run()
+            pgrep.waitUntilExit()
+            pid = pid_t(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        kill(try #require(pid), SIGKILL)
+        #expect(finished.wait(timeout: .now() + 60) == .success)
+        #expect(Set(errors.map(\.source.lastPathComponent)) == Set(names), "\(errors)")
+        for name in names { #expect(s.read("target/" + name) == "old " + name) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == names.sorted())
+    }
+
     // MARK: - Remote listings (a file name with a line break reads as rows of its own)
 
     @Test func aRemoteNameCannotAddRowsToAListing() throws {

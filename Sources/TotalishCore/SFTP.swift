@@ -215,9 +215,11 @@ public enum SFTP {
                       progress: progress)
         return links.map {
             progress.skip($0.size)
-            return TransferError(source: $0.from, message: "Symbolic links cannot be sent over SFTP.")
+            return TransferError(source: $0.from, message: linkRefusal)
         }
     }
+
+    static let linkRefusal = "Symbolic links cannot be sent over SFTP."
 
     /// Downloads remote files (target folders must exist), all in one session.
     static func download(_ files: [FileCopy], host: String, progress: TransferProgress) throws {

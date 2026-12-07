@@ -153,6 +153,7 @@ public enum Archive {
         // or goes on with why it cannot unpack it.
         var current: String?
         var general: String?
+        var unpackedWhole: Set<String> = [] // tar ended the line of these: they are complete
         do {
             try tar(["-xvf", first.from.archiveFile.path, "-C", unpacked.path, "--null", "-T", list.path],
                     progress: progress) { line, complete in
@@ -175,8 +176,13 @@ public enum Archive {
                     current = path
                     progress.begin(file.to.lastPathComponent, target: unpacked.appendingPathComponent(path), size: file.size)
                 }
-                guard complete else { return }
+                // A name the archive holds twice is begun twice: only the last time counts.
+                guard complete else {
+                    unpackedWhole.remove(path)
+                    return
+                }
                 current = nil
+                unpackedWhole.insert(path)
                 if !held.contains(path), place(path, file) { progress.finish() }
             }
         } catch let error as SFTPError {
@@ -184,7 +190,8 @@ public enum Archive {
         }
         for (path, file) in pending {
             let reason = reasons[path] ?? general // tar's, rather than that there is no file to move
-            if held.contains(path), reasons[path] == nil, place(path, file) {
+            // When tar gave up, a held file it did not finish is a part of one: it replaces nothing.
+            if held.contains(path), reasons[path] == nil, general == nil || unpackedWhole.contains(path), place(path, file) {
                 progress.skip(file.size)
             } else {
                 failed.append(TransferError(source: file.from, message: reason ?? reasons[path] ?? "Could not be unpacked."))
