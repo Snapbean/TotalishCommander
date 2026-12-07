@@ -55,12 +55,12 @@ private let june2026 = Calendar.current.date(from: DateComponents(year: 2026, mo
 
 @Test func parsesTarListing() {
     let entries = ArchiveListing.parse("""
-        drwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./
-        -rw-r--r--  0 mira   staff      12 Jun  1 10:05 ./read me.txt
-        drwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./docs/
-        -rw-r--r--  0 mira   staff 1234567 Jul 22  2024 ./docs/sub/übung 1.pdf
-        lrwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./docs/latest -> sub/übung 1.pdf
-        hrw-r--r--  0 mira   staff       0 Jun  1 10:00 ./docs/twin link to ./read me.txt
+        drwxr-xr-x  0 501    20          0 Jun  1 10:00 ./
+        -rw-r--r--  0 501    20         12 Jun  1 10:05 ./read me.txt
+        drwxr-xr-x  0 501    20          0 Jun  1 10:00 ./docs/
+        -rw-r--r--  0 501    20    1234567 Jul 22  2024 ./docs/sub/übung 1.pdf
+        lrwxr-xr-x  0 501    20          0 Jun  1 10:00 ./docs/latest -> sub/übung 1.pdf
+        hrw-r--r--  0 501    20          0 Jun  1 10:00 ./docs/twin link to ./read me.txt
         tar: Removing leading '/' from member names
         """, now: june2026)
     #expect(Set(entries.keys) == ["read me.txt", "docs", "docs/sub", "docs/sub/übung 1.pdf", "docs/latest", "docs/twin"])
@@ -78,19 +78,68 @@ private let june2026 = Calendar.current.date(from: DateComponents(year: 2026, mo
     // A folder the archive doesn't list, only files in it.
     #expect(entries["docs/sub"]!.isDirectory && entries["docs/sub"]!.modified == nil)
     #expect(entries["docs/latest"]!.isSymlink && !entries["docs/latest"]!.isDirectory)
-    #expect(entries["docs/twin"]!.member == "./docs/twin")
+    #expect(entries["docs/twin"]!.member == "./docs/twin" && entries["docs/twin"]!.linkTarget == "./read me.txt")
+    #expect(entries["read me.txt"]!.linkTarget == nil && !entries["read me.txt"]!.isRepeated)
 }
 
-@Test func parsesZipListingWithNumericOwnersAndGroupsWithSpaces() {
+@Test func parsesNamesThatLookLikeColumnsAndFoldersThatAreNotListed() {
     let entries = ArchiveListing.parse("""
         -rw-r--r--  0 501    0           2 Jun  1 10:00 a b.txt
-        -rw-r--r--  0 mira   Domain Users 77 Jun  1 10:00 deep/er/Jun  1 10:00 x
+        -rw-r--r--  0 0      0          77 Jun  1 10:00 deep/er/5 Jun  1 10:00 x
         drwxr-xr-x  0 501    0           0 Jun  1 10:00 empty/
         """, now: june2026)
     #expect(entries["a b.txt"]?.size == 2)
-    #expect(entries["deep/er/Jun  1 10:00 x"]?.size == 77)
+    #expect(entries["deep/er/5 Jun  1 10:00 x"]?.size == 77)
     #expect(entries["deep"]?.isDirectory == true && entries["deep/er"]?.isDirectory == true)
     #expect(entries["empty"]?.isDirectory == true && entries["empty"]?.member == "empty")
+}
+
+@Test func listingKeepsToFilesFoldersAndLinksWithPlainNames() {
+    let entries = ArchiveListing.parse(#"""
+        -rw-r--r--  0 501    20          1 Jun  1 10:00 plain.txt
+        prw-r--r--  0 501    20          0 Jun  1 10:00 pipe
+        crw-r--r--  0 501    20        0,0 Jun  1 10:00 character device
+        brw-r--r--  0 501    20        0,0 Jun  1 10:00 block device
+        srw-r--r--  0 501    20          0 Jun  1 10:00 socket
+        -rw-r--r--  0 501    20          2 Jun  1 10:00 a\n!touch INJECTED\n/f.txt
+        -rw-r--r--  0 501    20          2 Jun  1 10:00 a\rb
+        -rw-r--r--  0 501    20          3 Jun  1 10:00 tab\there
+        -rw-r--r--  0 501    20          3 Jun  1 10:00 esc\033[31mred
+        -rw-r--r--  0 501    20          3 Jun  1 10:00 del\177
+        -rw-r--r--  0 501    20          2 Jun  1 10:00 back\\nslash
+        -rw-r--r--  0 mira   staff       5 Jun  1 10:00 owner by name.txt
+        -rw-r--r--  0 u 5 Jan  1 10:00 FAKE   staff       1 Jun  1 10:00 shadowed.txt
+        -rw-r--r--  0 501    20          5 Jun  1 10:00 twice
+        -rw-r--r--  0 501    20         14 Jun  1 10:00 twice
+        """#, now: june2026)
+    // Nothing of a name with a control character is listed, also not the folders on its way.
+    #expect(Set(entries.keys) == ["plain.txt", #"back\nslash"#, "twice"])
+    // The last of a repeated name counts.
+    #expect(entries["twice"]!.size == 14 && entries["twice"]!.isRepeated && !entries["plain.txt"]!.isRepeated)
+}
+
+/// tar leaves the year out within half a year of now in either direction.
+@Test func datesWithoutAYearMayLieAhead() {
+    let december = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 1, minute: 27))!
+    let entries = ArchiveListing.parse("""
+        -rw-r--r--  0 501    20          1 Mar  7 01:17 in three months
+        -rw-r--r--  0 501    20          1 Dec  9 04:17 in two days
+        -rw-r--r--  0 501    20          1 Dec  7 04:17 in three hours
+        -rw-r--r--  0 501    20          1 Dec  6 23:17 two hours ago
+        -rw-r--r--  0 501    20          1 Jun 15 10:00 in summer
+        -rw-r--r--  0 501    20          1 Jan  5 10:00 in january
+        -rw-r--r--  0 501    20          1 Mar  7  2026 nine months ago
+        """, now: december)
+    func day(_ name: String) -> DateComponents {
+        Calendar.current.dateComponents([.year, .month, .day, .hour], from: entries[name]!.modified!)
+    }
+    #expect(day("in three months") == DateComponents(year: 2027, month: 3, day: 7, hour: 1))
+    #expect(day("in two days") == DateComponents(year: 2026, month: 12, day: 9, hour: 4))
+    #expect(day("in three hours") == DateComponents(year: 2026, month: 12, day: 7, hour: 4))
+    #expect(day("two hours ago") == DateComponents(year: 2026, month: 12, day: 6, hour: 23))
+    #expect(day("in summer") == DateComponents(year: 2026, month: 6, day: 15, hour: 10))
+    #expect(day("in january") == DateComponents(year: 2027, month: 1, day: 5, hour: 10))
+    #expect(day("nine months ago") == DateComponents(year: 2026, month: 3, day: 7, hour: 0))
 }
 
 @Test func listingSkipsWhatIsNotAnEntry() {
@@ -98,9 +147,9 @@ private let june2026 = Calendar.current.date(from: DateComponents(year: 2026, mo
     #expect(ArchiveListing.parse("tar: Error opening archive: Unrecognized archive format\n").isEmpty)
     // The top level itself, and names that would lead out of the archive.
     let entries = ArchiveListing.parse("""
-        drwxr-xr-x  0 mira   staff       0 Jun  1 10:00 ./
-        -rw-r--r--  0 mira   staff       1 Jun  1 10:00 ../escape.txt
-        -rw-r--r--  0 mira   staff       1 Jun  1 10:00 /abs/olute.txt
+        drwxr-xr-x  0 501    20          0 Jun  1 10:00 ./
+        -rw-r--r--  0 501    20          1 Jun  1 10:00 ../escape.txt
+        -rw-r--r--  0 501    20          1 Jun  1 10:00 /abs/olute.txt
         """, now: june2026)
     #expect(Set(entries.keys) == ["abs", "abs/olute.txt"])
     #expect(entries["abs/olute.txt"]?.member == "/abs/olute.txt")
@@ -275,6 +324,15 @@ func copiesFilesAndFoldersOutOfAnArchive(name: String) throws {
                                  policy: .overwrite)
     #expect(out.count == 1 && out[0].message.contains("read-only"))
 
+    // Nothing is deleted from one either, and it is not compared or synchronized with a folder
+    // (⇧F2 and ⌃S are switched off by this), which could ask for both.
+    let deleted = Transfers.delete([top.child("read me.txt"), local])
+    #expect(deleted.count == 1 && deleted[0].message.contains("read-only"))
+    let folder = try f.s.dir("other")
+    #expect(!DirectoryCompare.canCompare(top, folder) && !DirectoryCompare.canCompare(folder, top.child("docs")))
+    #expect(!DirectoryCompare.canCompare(top.child("docs"), top.child("empty")))
+    #expect(DirectoryCompare.canCompare(f.source, folder))
+
     #expect(!f.s.exists("moved.txt") && f.s.exists("new.txt"))
     #expect(try Data(contentsOf: file) == before)
 }
@@ -293,11 +351,23 @@ func copiesFilesAndFoldersOutOfAnArchive(name: String) throws {
 
 // MARK: - Packing
 
-@Test(arguments: ["packed.zip", "packed.tar.gz"])
+@Test func packedArchivesAreNamedZip() {
+    func name(_ typed: String) -> String { Archive.zipTarget(URL(fileURLWithPath: "/tmp/" + typed)).lastPathComponent }
+    #expect(name("notes") == "notes.zip")
+    #expect(name("notes.zip") == "notes.zip")
+    #expect(name("Backup.ZIP") == "Backup.ZIP")
+    #expect(name("v1.2") == "v1.2.zip")
+    #expect(name("old.tar.gz") == "old.tar.gz.zip") // a zip whatever the name: no format by ending
+}
+
+/// Always a zip, whatever the name looks like.
+@Test(arguments: ["packed.zip", "Backup.ZIP", "packed.tar.gz"])
 func packsMarkedEntriesIntoANewArchive(name: String) throws {
     let f = try Fixture()
     try f.s.file("source/-Coption", "dash c")
     try f.s.file("source/@include", "at")
+    // Extended attributes must not turn up as "._" members.
+    #expect(setxattr(f.source.appendingPathComponent("read me.txt").path, "com.example.note", "hello", 5, 0, 0) == 0)
     let target = try f.s.dir("other panel").appendingPathComponent(name)
     let sources = ["docs", "read me.txt", "-Coption", "@include", "empty"].map { f.source.appendingPathComponent($0) }
     let progress = TransferProgress()
@@ -305,11 +375,12 @@ func packsMarkedEntriesIntoANewArchive(name: String) throws {
     #expect(errors.isEmpty, "\(errors)")
     #expect(try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path) == [name])
 
-    // The right format, whatever tar reads back.
-    let magic = try FileHandle(forReadingFrom: target).read(upToCount: 2)
-    #expect(magic == (name.hasSuffix(".zip") ? Data("PK".utf8) : Data([0x1F, 0x8B])))
+    #expect(try FileHandle(forReadingFrom: target).read(upToCount: 2) == Data("PK".utf8))
 
-    let top = URL.archive(target)
+    // Read back as the zip it is, whatever its name says.
+    let zip = f.s.root.appendingPathComponent("read back.zip")
+    try FileManager.default.copyItem(at: target, to: zip)
+    let top = URL.archive(zip)
     #expect(try Archive.list(top, showHidden: true).map(\.name) == ["..", "docs", "empty", "-Coption", "@include", "read me.txt"])
     #expect(try Archive.list(top.child("docs").child("sub"), showHidden: true).map(\.name) == ["..", "übung 1.pdf"])
     let packed = Fixture.names.filter { $0.hasPrefix("docs/") || $0 == "read me.txt" }.map { "content of " + $0 } + ["dash c", "at"]
@@ -343,6 +414,26 @@ func packsMarkedEntriesIntoANewArchive(name: String) throws {
 
     #expect(Archive.pack([source], to: target, replacing: true).isEmpty)
     #expect(try Archive.list(.archive(target), showHidden: true).map(\.name) == ["..", "read me.txt"])
+}
+
+@Test func packNeverReplacesAFolder() throws {
+    let f = try Fixture()
+    try f.s.file("other/folder.zip/keep/data.txt", "precious")
+    let target = f.s.root.appendingPathComponent("other/folder.zip")
+    for replacing in [true, false] {
+        let errors = Archive.pack([f.source.appendingPathComponent("read me.txt")], to: target, replacing: replacing)
+        #expect(errors.count == 1 && errors[0].message.contains("folder"), "\(errors)")
+        #expect(f.s.read("other/folder.zip/keep/data.txt") == "precious")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path) == ["folder.zip"])
+    }
+}
+
+@Test func aFolderInAnArchiveHasTheSizeOfItsFiles() throws {
+    let f = try Fixture()
+    let top = URL.archive(try f.archive("a.tar.gz"))
+    let docs = Fixture.names.filter { $0.hasPrefix("docs/") }.reduce(0) { $0 + "content of \($1)".utf8.count }
+    #expect(try FolderSize.measure(top.child("docs")) == Int64(docs))
+    #expect(try FolderSize.measure(top.child("empty")) == 0)
 }
 
 @Test func packRefusesAnArchiveInsideWhatItPacks() throws {
@@ -509,9 +600,69 @@ func packsMarkedEntriesIntoANewArchive(name: String) throws {
         let bytes = Int64(["docs/sub/übung 1.pdf", "docs/it's a 'quoted' name.txt", "read me.txt"]
             .reduce(0) { $0 + "content of \($1)".utf8.count })
         #expect(progress.snapshot.totalBytes == 2 * bytes && progress.snapshot.doneBytes == 2 * bytes)
+        // Both marked entries came out of the archive in one pass.
+        #expect(Archive.passes.withLock { $0[archive.path] } == 1)
 
         // An existing remote file is a conflict like any other.
         let conflicts = try Transfers.conflicts(in: plan)
         #expect(conflicts.count == 3)
+    }
+
+    // MARK: - Names with line breaks (an sftp batch is read line by line, and "!command" runs on this Mac)
+
+    /// `src/top` with `ok.txt` and a folder whose name, put into an sftp batch, would continue on a line
+    /// of its own with "!touch $TC_INJECTED", which creates `INJECTED` in the sandbox.
+    private func treeWithACommandInAName(in s: Sandbox) throws -> URL {
+        setenv("TC_INJECTED", s.root.appendingPathComponent("INJECTED").path, 1) // a name cannot hold the "/" of a path
+        try s.file("src/top/x\n!touch $TC_INJECTED\n/f.txt", "f")
+        try s.file("src/top/ok.txt", "ok")
+        return s.root.appendingPathComponent("src/top")
+    }
+
+    @Test func aFolderNameWithALineBreakIsRefusedAndRunsNothing() throws {
+        let s = try Sandbox()
+        let top = try treeWithACommandInAName(in: s)
+        let target = URL.remote(host: SFTP.loopbackHost, path: try s.dir("remote").path)
+        let errors = Transfers.transfer(.copy, plan: [(top, target.child("top"))], policy: .skip)
+        #expect(errors.count == 1 && errors.first?.message.contains("line break") == true, "\(errors)")
+        #expect(!s.exists("INJECTED"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty) // nothing was sent
+
+        // The same for a move, and for every other command that names a path.
+        #expect(Transfers.transfer(.move, plan: [(top, target.child("top"))], policy: .skip).count == 1)
+        #expect(s.exists("src/top/ok.txt") && !s.exists("INJECTED"))
+        let evil = target.child("a\n!touch $TC_INJECTED\n")
+        #expect(throws: SFTPError.self) { try SFTP.makeDirectory(evil) }
+        #expect(throws: SFTPError.self) { try SFTP.list(evil, showHidden: true) }
+        #expect(throws: SFTPError.self) { try SFTP.listTree(evil) }
+        #expect(throws: SFTPError.self) { try SFTP.isDirectory(evil) }
+        #expect(throws: SFTPError.self) { try SFTP.rename(target.child("a"), to: evil) }
+        #expect(throws: SFTPError.self) { try SFTP.remove(evil, isDirectory: false) }
+        #expect(throws: SFTPError.self) { try SFTP.remove(evil, isDirectory: true) }
+        #expect(throws: SFTPError.self) { try SFTP.download(evil, to: s.root.appendingPathComponent("got")) }
+        #expect(throws: SFTPError.self) { try SFTP.upload(file: top.appendingPathComponent("ok.txt"), to: evil) }
+        #expect(throws: SFTPError.self) { try SFTP.quote("a\rb") }
+        #expect(!s.exists("INJECTED"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+    }
+
+    @Test func anArchiveMemberWithALineBreakInItsNameIsNotListedAndRunsNothing() throws {
+        let s = try Sandbox()
+        _ = try treeWithACommandInAName(in: s)
+        let archive = s.root.appendingPathComponent("evil.tar")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-cf", archive.path, "-C", s.root.appendingPathComponent("src").path, "top"]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+
+        let top = URL.archive(archive).child("top")
+        #expect(try Archive.list(top, showHidden: true).map(\.name) == ["..", "ok.txt"])
+        let target = URL.remote(host: SFTP.loopbackHost, path: try s.dir("remote").path)
+        let errors = Transfers.transfer(.copy, plan: [(top, target.child("top"))], policy: .skip)
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(!s.exists("INJECTED"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.appendingPathComponent("top").path) == ["ok.txt"])
     }
 }

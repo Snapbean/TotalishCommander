@@ -70,8 +70,10 @@ public enum DirectoryCompare {
     }
 
     /// Two folders can be compared when neither is the other one or lies inside it, whatever symlinks
-    /// their local paths go through.
+    /// their local paths go through. The inside of an archive is not compared: it is read-only, so
+    /// synchronizing could not write to it or delete from it.
     public static func canCompare(_ a: URL, _ b: URL) -> Bool {
+        guard !a.isArchive, !b.isArchive else { return false }
         guard a.isSameMachine(as: b) else { return true }
         func slash(_ url: URL) -> String {
             let path = Transfers.path(resolved(url))
@@ -320,8 +322,8 @@ public enum DirectoryCompare {
         if seen.url.isRemote {
             // "-": a folder that still holds something stays. With nothing kept, one that stays is an error.
             let rmdir = complete ? "rmdir" : "-rmdir"
-            try SFTP.run(seen.url.host!, files.map { "rm \(SFTP.quote($0.remotePath))" }
-                + folders.reversed().map { "\(rmdir) \(SFTP.quote($0.remotePath))" })
+            try SFTP.run(seen.url.host!, files.map { "rm \(try SFTP.quote($0.remotePath))" }
+                + folders.reversed().map { "\(rmdir) \(try SFTP.quote($0.remotePath))" })
         } else if complete {
             errors += Transfers.delete([seen.url]) // to the Trash in one piece
         } else {

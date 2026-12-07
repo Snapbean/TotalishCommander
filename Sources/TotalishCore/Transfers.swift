@@ -130,18 +130,43 @@ public enum Transfers {
 
         let poller = ProgressPoller(progress)
         defer { poller.stop() }
-        for job in jobs {
+        var unpacking = Unpacking()
+        defer { for relay in unpacking.relays { try? FileManager.default.removeItem(at: relay.staging) } }
+        /// One step of the transfer: its failure is reported for `source` and the rest goes on. Only a cancel ends it.
+        func step(_ source: URL, _ work: () throws -> Void) throws {
             do {
-                try transferItem(kind, job.tree.root, in: job.tree, to: job.target, policy: policy, choices: choices,
-                                 weight: job.weight, progress: progress, errors: &errors)
-            } catch is TransferCancelled {
-                if let leftover = removePartialFile(progress) { errors.append(leftover) }
-                break
+                try work()
+            } catch let cancelled as TransferCancelled {
+                throw cancelled
             } catch {
-                errors.append(TransferError(source: job.tree.root.url, message: error.localizedDescription))
+                errors.append(TransferError(source: source, message: error.localizedDescription))
             }
         }
+        do {
+            for job in jobs {
+                try step(job.tree.root.url) {
+                    try transferItem(kind, job.tree.root, in: job.tree, to: job.target, policy: policy, choices: choices,
+                                     weight: job.weight, progress: progress, unpacking: &unpacking, errors: &errors)
+                }
+            }
+            for (archive, files) in Dictionary(grouping: unpacking.files, by: \.from.archiveFile) {
+                try step(archive) { errors += try Archive.extract(files, progress: progress) }
+            }
+            for relay in unpacking.relays { try step(relay.source, relay.send) }
+        } catch {
+            // Cancelled.
+            if let leftover = removePartialFile(progress) { errors.append(leftover) }
+        }
         return errors
+    }
+
+    /// What a transfer takes out of archives. It is collected while the plan is walked and unpacked at
+    /// the end, so that an archive is read through once and not once for every marked entry.
+    struct Unpacking {
+        /// Files to unpack, to a folder on this Mac.
+        var files: [FileCopy] = []
+        /// For a remote target they are unpacked into `staging`; `send` takes from there what has arrived.
+        var relays: [(source: URL, staging: URL, send: () throws -> Void)] = []
     }
 
     /// After a cancel, the file that was being written is incomplete: remove it. Finished files stay.
@@ -159,7 +184,8 @@ public enum Transfers {
 
     private static func transferItem(_ kind: TransferKind, _ source: FileItem, in tree: Tree, to target: URL,
                                      policy: ConflictPolicy, choices: [URL: ConflictChoice]?, weight: Int64,
-                                     progress: TransferProgress, errors: inout [TransferError]) throws {
+                                     progress: TransferProgress, unpacking: inout Unpacking,
+                                     errors: inout [TransferError]) throws {
         try progress.waitWhilePaused()
         let src = source.url
         var target = target
@@ -176,7 +202,8 @@ public enum Transfers {
                 for child in tree.children(of: src) {
                     do {
                         try transferItem(kind, child, in: tree, to: target.child(child.name), policy: policy,
-                                         choices: choices, weight: weight, progress: progress, errors: &errors)
+                                         choices: choices, weight: weight, progress: progress, unpacking: &unpacking,
+                                         errors: &errors)
                     } catch let cancelled as TransferCancelled {
                         throw cancelled
                     } catch {
@@ -231,7 +258,7 @@ public enum Transfers {
             progress.skip(tree.size(of: source) * weight)
             return
         }
-        try copyFresh(source, in: tree, to: target, progress: progress)
+        try copyFresh(source, in: tree, to: target, progress: progress, unpacking: &unpacking)
         if kind == .move { try removeCopied(source, in: tree, errors: &errors) }
     }
 
@@ -259,8 +286,8 @@ public enum Transfers {
         let deepestFirst = dirs.reversed()
         if source.url.isRemote {
             // "-": a folder that isn't empty stays.
-            let commands = copied.map { "rm \(SFTP.quote($0.remotePath))" }
-                + deepestFirst.map { "-rmdir \(SFTP.quote($0.remotePath))" }
+            let commands = try copied.map { "rm \(try SFTP.quote($0.remotePath))" }
+                + deepestFirst.map { "-rmdir \(try SFTP.quote($0.remotePath))" }
             if !commands.isEmpty { try SFTP.run(source.url.host!, commands) }
         } else {
             for file in copied { try FileManager.default.removeItem(at: file) }
@@ -268,15 +295,13 @@ public enum Transfers {
         }
     }
 
-    /// Copies to a target that doesn't exist yet.
-    private static func copyFresh(_ source: FileItem, in tree: Tree, to target: URL, progress: TransferProgress) throws {
+    /// Copies to a target that doesn't exist yet. Out of an archive, only the folders are made here:
+    /// the files are left in `unpacking`, for the one pass over the archive at the end of the transfer.
+    private static func copyFresh(_ source: FileItem, in tree: Tree, to target: URL, progress: TransferProgress,
+                                  unpacking: inout Unpacking) throws {
         let fm = FileManager.default
         let (dirs, files) = tree.layout(source, at: target)
-        /// Brings files from a remote machine, or out of an archive, to this Mac.
-        func fetch(_ files: [FileCopy]) throws {
-            if source.url.isArchive { try Archive.extract(files, progress: progress) }
-            else { try SFTP.download(files, host: source.url.host!, progress: progress) }
-        }
+        let fromArchive = source.url.isArchive
         switch (source.url.needsLocalCopy, target.isRemote) {
         case (false, false):
             for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
@@ -296,19 +321,30 @@ public enum Transfers {
             try SFTP.upload(files, creating: dirs, host: target.host!, progress: progress)
         case (true, false):
             for dir in dirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
-            try fetch(files)
+            if fromArchive { unpacking.files += files }
+            else { try SFTP.download(files, host: source.url.host!, progress: progress) }
         case (true, true):
             // Relay through this Mac: the two machines may not be able to reach each other directly,
             // and an archive is unpacked here before its files can be sent.
             let staging = fm.temporaryDirectory.appendingPathComponent("tc-relay-\(UUID().uuidString)")
-            defer { try? fm.removeItem(at: staging) }
             let (stagedDirs, staged) = tree.layout(source, at: staging.appendingPathComponent(source.name))
-            for dir in [staging] + stagedDirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
-            try fetch(staged)
-            let uploads = try zip(staged, files).map {
-                FileCopy(from: $0.to, to: $1.to, size: $0.size, modified: try item(at: $0.to)?.modified)
+            /// Sends on what has arrived in the staging folder.
+            func send() throws {
+                let uploads = try zip(staged, files).filter { fm.fileExists(atPath: $0.0.to.path) }.map {
+                    FileCopy(from: $0.to, to: $1.to, size: $0.size, modified: try item(at: $0.to)?.modified)
+                }
+                try SFTP.upload(uploads, creating: dirs, host: target.host!, progress: progress)
             }
-            try SFTP.upload(uploads, creating: dirs, host: target.host!, progress: progress)
+            // Out of an archive: unpacked, sent and removed when the transfer ends.
+            if fromArchive { unpacking.relays.append((source.url, staging, send)) }
+            defer { if !fromArchive { try? fm.removeItem(at: staging) } }
+            for dir in [staging] + stagedDirs { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            if fromArchive {
+                unpacking.files += staged
+            } else {
+                try SFTP.download(staged, host: source.url.host!, progress: progress)
+                try send()
+            }
         }
     }
 
@@ -498,6 +534,9 @@ public enum Transfers {
     /// A symlink is removed as the link it is, whatever it points at: what a remote entry is comes from
     /// its listing, never from following it.
     public static func delete(_ urls: [URL]) -> [TransferError] {
+        if let inside = urls.first(where: \.isArchive) {
+            return [TransferError(source: inside, message: "Archives are read-only: nothing in them can be deleted.")]
+        }
         let local = urls.filter { !$0.isRemote }
         var errors = FileOperations.trash(local)
         for url in urls where url.isRemote {

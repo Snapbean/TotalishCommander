@@ -6,7 +6,9 @@ public enum FolderSize {
     /// Measures `folder` and waits for it. Blocks: call it off the main thread.
     /// Cancelling `progress` stops it; the call then throws.
     public static func measure(_ folder: URL, progress: TransferProgress? = nil) throws -> Int64 {
-        folder.isRemote ? try remote(folder, progress: progress) : try local(folder, progress: progress)
+        // Inside an archive: the lengths of the files, from its index.
+        if folder.isArchive { return try Archive.listTree(folder).reduce(0) { $0 + $1.size } }
+        return folder.isRemote ? try remote(folder, progress: progress) : try local(folder, progress: progress)
     }
 
     /// Walks the tree. Symlinks count as themselves, they are not followed, and neither are volumes mounted below.

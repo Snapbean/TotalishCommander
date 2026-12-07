@@ -104,9 +104,22 @@ public enum SFTP {
         return text.isEmpty ? "\(host): sftp failed" : text
     }
 
-    /// Quotes a path for an sftp batch command.
-    static func quote(_ path: String) -> String {
-        "\"" + path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    /// Quotes a path for an sftp batch command. A batch is read line by line and no quoting keeps a line
+    /// break inside a path: what follows it would be a command of its own ("!…" runs on this Mac).
+    /// So such a path is refused, before anything of the batch runs.
+    /// By scalar, not by Character: "\r\n" is one Character, and so is a quote with a combining accent,
+    /// which would end the quoted path all the same.
+    static func quote(_ path: String) throws -> String {
+        var quoted = String.UnicodeScalarView()
+        for scalar in path.unicodeScalars {
+            guard scalar != "\n", scalar != "\r" else {
+                let shown = path.split(whereSeparator: \.isNewline).joined(separator: "⏎")
+                throw SFTPError(message: "\"\(shown)\" has a line break in its name, which cannot be sent over SFTP.")
+            }
+            if scalar == "\\" || scalar == "\"" { quoted.append("\\") }
+            quoted.append(scalar)
+        }
+        return "\"\(String(quoted))\""
     }
 
     // MARK: - Queries
@@ -136,7 +149,7 @@ public enum SFTP {
         var level = [root]
         while !level.isEmpty {
             try Task.checkCancellation()
-            let out = try run(root.host!, level.map { "ls -lan \(quote($0.remotePath))" })
+            let out = try run(root.host!, level.map { "ls -lan \(try quote($0.remotePath))" })
             let items = SFTPListing.parse(out, in: root)
             result += items
             level = items.filter(\.isDirectory).map(\.url)
@@ -164,8 +177,9 @@ public enum SFTP {
     }
 
     public static func isDirectory(_ url: URL) throws -> Bool {
+        let command = "cd \(try quote(url.remotePath))"
         do {
-            try run(url.host!, ["cd \(quote(url.remotePath))"])
+            try run(url.host!, [command])
             return true
         } catch let e as SFTPError where !e.isConnectionFailure {
             return false // cd failed on the server: not a directory (or missing)
@@ -186,15 +200,15 @@ public enum SFTP {
 
     /// Creates `directories` (parents first) on `host` and uploads local files, all in one session.
     static func upload(_ files: [FileCopy], creating directories: [URL], host: String, progress: TransferProgress) throws {
-        try runCopies(host: host, setup: directories.map { "-mkdir \(quote($0.remotePath))" }, files: files,
-                      command: { "\($1 ? "reput" : "put") -p \(quote($0.from.path)) \(quote($0.to.remotePath))" },
+        try runCopies(host: host, setup: directories.map { "-mkdir \(try quote($0.remotePath))" }, files: files,
+                      command: { "\($1 ? "reput" : "put") -p \(try quote($0.from.path)) \(try quote($0.to.remotePath))" },
                       progress: progress)
     }
 
     /// Downloads remote files (target folders must exist), all in one session.
     static func download(_ files: [FileCopy], host: String, progress: TransferProgress) throws {
         try runCopies(host: host, setup: [], files: files,
-                      command: { "\($1 ? "reget" : "get") -p \(quote($0.from.remotePath)) \(quote($0.to.path))" },
+                      command: { "\($1 ? "reget" : "get") -p \(try quote($0.from.remotePath)) \(try quote($0.to.path))" },
                       progress: progress)
     }
 
@@ -202,7 +216,7 @@ public enum SFTP {
     /// After a pause or a lost connection the batch starts again at the file that was in flight, and
     /// `command` is asked to resume that one (reput/reget) so the bytes that already arrived stay.
     private static func runCopies(host: String, setup: [String], files: [FileCopy],
-                                  command: (FileCopy, _ resume: Bool) -> String, progress: TransferProgress) throws {
+                                  command: (FileCopy, _ resume: Bool) throws -> String, progress: TransferProgress) throws {
         guard !files.isEmpty || !setup.isEmpty else { return }
         var next = 0         // the first file that is not complete yet
         var inFlight = false // files[next] has begun: it may be partly at its target
@@ -228,7 +242,7 @@ public enum SFTP {
             }
             let first = next, begun = inFlight
             let lead = begun ? [] : setup
-            let commands = lead + files[first...].enumerated().map { command($1, resume && $0 == 0) }
+            let commands = try lead + files[first...].enumerated().map { try command($1, resume && $0 == 0) }
             let interrupts = progress.interruptCount
             do {
                 try run(host, commands, progress: progress) { index in
@@ -272,9 +286,9 @@ public enum SFTP {
         var path = ""
         for part in url.remotePath.split(separator: "/") {
             path += "/" + part
-            commands.append("-mkdir \(quote(path))") // "-" prefix: ignore "already exists"
+            commands.append("-mkdir \(try quote(path))") // "-" prefix: ignore "already exists"
         }
-        commands.append("cd \(quote(url.remotePath))") // fails if the folder still isn't there
+        commands.append("cd \(try quote(url.remotePath))") // fails if the folder still isn't there
         try run(url.host!, commands)
     }
 
@@ -288,7 +302,7 @@ public enum SFTP {
         for child in children where child.isDirectory {
             try remove(child.url, isDirectory: true)
         }
-        let files = children.filter { !$0.isDirectory }.map { "rm \(quote($0.url.remotePath))" }
+        let files = try children.filter { !$0.isDirectory }.map { "rm \(try quote($0.url.remotePath))" }
         try run(url.host!, files + ["rmdir \(quote(url.remotePath))"])
     }
 }

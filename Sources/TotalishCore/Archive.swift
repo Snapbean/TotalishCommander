@@ -7,7 +7,7 @@ import os
 /// a new one, but nothing is added to or changed in an existing archive.
 /// All calls block (a compressed tar is read to its end to list it): run them off the main thread.
 public enum Archive {
-    /// The file names opened as archives; packing takes its format from the same endings.
+    /// The file names opened as archives.
     static let suffixes = [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz", ".7z"]
 
     public static func isArchive(_ name: String) -> Bool {
@@ -59,7 +59,8 @@ public enum Archive {
         let stamp = "\(attributes[.size] ?? 0) \(attributes[.modificationDate] ?? 0)"
         if let cached = cache.withLock({ $0[file.path] }), cached.stamp == stamp { return cached.entries }
         var listing = ""
-        try tar(["-tvf", file.path]) { line, complete in
+        // Owner and group as numbers: their names come from the archive and could imitate the columns after them.
+        try tar(["-tvf", file.path, "--numeric-owner"]) { line, complete in
             if complete { listing += line + "\n" }
         }
         let entries = ArchiveListing.parse(listing)
@@ -72,65 +73,131 @@ public enum Archive {
 
     // MARK: - Unpacking
 
-    /// Copies files out of one archive to their targets, which must not exist yet. tar unpacks into a
-    /// hidden folder next to the first target, and each file is moved into place once it is complete:
-    /// a cancelled copy leaves the finished files and nothing of the one in flight.
-    static func extract(_ files: [FileCopy], progress: TransferProgress) throws {
-        guard let first = files.first else { return }
+    /// Test seam: how often each archive (by path) has been read through to unpack files.
+    static let passes = OSAllocatedUnfairLock(initialState: [String: Int]())
+
+    /// Copies files out of one archive to their targets, which must not exist yet, in one pass over the
+    /// archive. tar unpacks into a hidden folder next to the first target, and each file is moved into
+    /// place once it is complete: a cancelled copy leaves the finished files and nothing of the one in
+    /// flight. Returns the files that could not be unpacked, each with tar's reason; the others are copied.
+    static func extract(_ files: [FileCopy], progress: TransferProgress) throws -> [TransferError] {
+        guard let first = files.first else { return [] }
         let fm = FileManager.default
         let entries = try index(of: first.from.archiveFile)
         let staging = first.to.deletingLastPathComponent().appendingPathComponent(".tc-extract-\(UUID().uuidString)")
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
 
+        var failed: [TransferError] = []
         var pending: [String: FileCopy] = [:]
+        // Moved into place when tar is done rather than as they complete: tar needs the target of a hard
+        // link where it unpacked it, and of a name the archive holds several times the last one counts.
+        var held: Set<String> = []
         var members = Data()
+        // tar takes the names as patterns: keep its special characters literal.
+        func add(_ member: String) { members.append(Data(member.replacing(/[\\*?\[^$]/) { "\\" + $0.output }.utf8) + [0]) }
+        // Two names the disk may take for one (a.txt and A.TXT) would be unpacked over each other.
+        let sharing = Dictionary(files.map { ($0.from.archivePath.lowercased(), 1) }, uniquingKeysWith: +)
         for file in files {
-            guard let entry = entries[file.from.archivePath] else {
-                throw SFTPError(message: "\(file.from.lastPathComponent) is no longer in the archive.")
+            let path = file.from.archivePath
+            var problem: String?
+            if entries[path] == nil {
+                problem = "Is no longer in the archive."
+            } else if path.contains("\u{FFFD}") {
+                problem = "Its name is not valid text (UTF-8), so it cannot be unpacked."
+            } else if sharing[path.lowercased()]! > 1 {
+                problem = "Another name differs from this one only in upper and lower case: copy them one at a time."
             }
-            pending[entry.path] = file
-            // tar takes the names as patterns: keep its special characters literal.
-            members.append(Data(entry.member.replacing(/[\\*?\[^]/) { "\\" + $0.output }.utf8) + [0])
+            guard let entry = entries[path], problem == nil else {
+                failed.append(TransferError(source: file.from, message: problem!))
+                continue
+            }
+            pending[path] = file
+            add(entry.member)
+            if entry.isRepeated { held.insert(path) }
+            if let target = entry.linkTarget, let targetPath = ArchiveListing.normalized(target) {
+                add(target)
+                held.insert(targetPath)
+            }
         }
+        guard !pending.isEmpty else { return failed }
         let list = staging.appendingPathComponent("members")
         let unpacked = staging.appendingPathComponent("unpacked")
         try members.write(to: list)
         try fm.createDirectory(at: unpacked, withIntermediateDirectories: true)
+        passes.withLock { $0[first.from.archiveFile.path, default: 0] += 1 }
 
-        // With -v, tar prints "x <name>" when it starts a file and ends the line when the file is complete.
-        var current: String?
-        try tar(["-xvf", first.from.archiveFile.path, "-C", unpacked.path, "--null", "-T", list.path],
-                progress: progress) { line, complete in
-            guard line.hasPrefix("x "), let path = ArchiveListing.normalized(ArchiveListing.unescape(String(line.dropFirst(2)))),
-                  let file = pending[path] else { return }
-            let staged = unpacked.appendingPathComponent(path)
-            if current != path {
-                current = path
-                progress.begin(file.to.lastPathComponent, target: staged, size: file.size)
+        var reasons: [String: String] = [:]
+        func place(_ path: String, _ file: FileCopy) -> Bool {
+            do {
+                try fm.moveItem(at: unpacked.appendingPathComponent(path), to: file.to)
+                pending[path] = nil
+                return true
+            } catch {
+                reasons[path] = error.localizedDescription
+                return false
             }
-            guard complete else { return }
-            try fm.moveItem(at: staged, to: file.to)
-            progress.finish()
-            pending[path] = nil
-            current = nil
         }
-        if let missing = pending.values.first {
-            throw SFTPError(message: "\(missing.from.lastPathComponent) could not be unpacked.")
+        // With -v, tar prints "x <name>" when it starts a file and ends the line when the file is complete,
+        // or goes on with why it cannot unpack it.
+        var current: String?
+        var general: String?
+        do {
+            try tar(["-xvf", first.from.archiveFile.path, "-C", unpacked.path, "--null", "-T", list.path],
+                    progress: progress) { line, complete in
+                guard line.hasPrefix("x ") else { return }
+                let name = ArchiveListing.unescape(String(line.dropFirst(2)))
+                guard let path = ArchiveListing.normalized(name), let file = pending[path] else {
+                    guard complete else { return }
+                    // "<name>: <reason>", or "<name>Enter passphrase:…" for a file tar has no password for.
+                    for mark in name.ranges(of: /: |Enter passphrase:/) {
+                        guard let path = ArchiveListing.normalized(String(name[..<mark.lowerBound])), pending[path] != nil
+                        else { continue }
+                        reasons[path] = name[mark] == ": " ? String(name[mark.upperBound...])
+                                                           : "Is encrypted, which is not supported."
+                        break
+                    }
+                    return
+                }
+                if current != path {
+                    current = path
+                    progress.begin(file.to.lastPathComponent, target: unpacked.appendingPathComponent(path), size: file.size)
+                }
+                guard complete else { return }
+                current = nil
+                if !held.contains(path), place(path, file) { progress.finish() }
+            }
+        } catch let error as SFTPError {
+            general = error.message // what tar could not unpack is still in `pending`
         }
+        for (path, file) in pending {
+            let reason = reasons[path] ?? general // tar's, rather than that there is no file to move
+            if held.contains(path), reasons[path] == nil, place(path, file) {
+                progress.skip(file.size)
+            } else {
+                failed.append(TransferError(source: file.from, message: reason ?? reasons[path] ?? "Could not be unpacked."))
+            }
+        }
+        return failed
     }
 
     /// Unpacks a single file for viewing.
     public static func extract(_ source: URL, to target: URL) throws {
-        try extract([FileCopy(from: source, to: target, size: 0, modified: nil)], progress: TransferProgress())
+        let failed = try extract([FileCopy(from: source, to: target, size: 0, modified: nil)], progress: TransferProgress())
+        if let error = failed.first { throw SFTPError(message: error.message) }
     }
 
     // MARK: - Packing
 
-    /// Packs `sources`, entries of one local folder, into a new archive at `target`, whose name decides
-    /// the format (`.zip`, `.tar.gz`, …). The archive is written under a hidden name next to the target
-    /// and put in place when it is complete: a cancelled or failed pack leaves nothing behind, and an
-    /// existing file at `target` is replaced (only with `replacing`) by a complete archive or not at all.
+    /// Where a pack to `target` goes: a zip gets the ending `.zip`, unless the name has it already (in any case).
+    public static func zipTarget(_ target: URL) -> URL {
+        target.lastPathComponent.lowercased().hasSuffix(".zip") ? target : target.appendingPathExtension("zip")
+    }
+
+    /// Packs `sources`, entries of one local folder, into a new zip archive at `target`. The archive is
+    /// written under a hidden name next to the target and put in place when it is complete: a cancelled
+    /// or failed pack leaves nothing behind, and an existing file at `target` is replaced (only with
+    /// `replacing`) by a complete archive or not at all. A folder at `target` is never replaced.
     public static func pack(_ sources: [URL], to target: URL, replacing: Bool = false,
                             progress: TransferProgress = TransferProgress()) -> [TransferError] {
         guard let folder = sources.first?.deletingLastPathComponent() else { return [] }
@@ -139,6 +206,7 @@ public enum Archive {
             .appendingPathComponent(".tc-pack-\(UUID().uuidString)-\(target.lastPathComponent)")
         defer { try? fm.removeItem(at: partial) }
         do {
+            if FileOperations.isDirectory(target) { throw SFTPError(message: "Is a folder, which is not replaced.") }
             if !replacing, fm.fileExists(atPath: target.path) { throw SFTPError(message: "Already exists.") }
             if sources.contains(where: { Transfers.path(target).hasPrefix(Transfers.path($0) + "/") }) {
                 throw SFTPError(message: "Cannot pack a folder into itself.")
@@ -156,7 +224,7 @@ public enum Archive {
             // "./": tar would take a name starting with "-" or "@" for an option or an archive to merge.
             let names = sources.map(\.lastPathComponent).map { $0.hasPrefix("-") || $0.hasPrefix("@") ? "./" + $0 : $0 }
             var current: String?
-            try tar(["-a", "-cvf", partial.path, "-C", folder.path, "--"] + names, progress: progress) { line, complete in
+            try tar(["--format", "zip", "-cvf", partial.path, "-C", folder.path, "--"] + names, progress: progress) { line, complete in
                 guard line.hasPrefix("a ") else { return }
                 let file = folder.appendingPathComponent(ArchiveListing.unescape(String(line.dropFirst(2))))
                 guard let size = sizes[Transfers.path(file)] else { return }
@@ -168,8 +236,14 @@ public enum Archive {
                 progress.finish()
                 current = nil
             }
-            if replacing { try? fm.removeItem(at: target) }
-            try fm.moveItem(at: partial, to: target)
+            if replacing {
+                // rename(2) puts the archive in the place of a file in one step, and fails on a folder.
+                guard rename(partial.path, target.path) == 0 else {
+                    throw SFTPError(message: String(cString: strerror(errno)))
+                }
+            } else {
+                try fm.moveItem(at: partial, to: target)
+            }
             return []
         } catch is TransferCancelled {
             return []
@@ -209,7 +283,10 @@ public enum Archive {
         var pending = Data(), complaints: [String] = [], failure: Error?
         func handle(_ line: Data, _ complete: Bool) {
             let line = String(decoding: line, as: UTF8.self)
-            if complete, line.hasPrefix("tar: ") { complaints.append(String(line.dropFirst(5))) }
+            // All but tar's closing line, which only says that there were errors.
+            if complete, line.hasPrefix("tar: "), !line.hasPrefix("tar: Error exit delayed") {
+                complaints.append(String(line.dropFirst(5)))
+            }
             guard failure == nil else { return }
             do {
                 try onLine(line, complete)
@@ -247,16 +324,22 @@ struct ArchiveEntry: Equatable, Sendable {
     let modified: Date?
     var isSymlink = false
     var isDateOnly = false
+    /// For a hard link, the member it is another name of: tar can only unpack the two together.
+    var linkTarget: String?
+    /// The archive holds this name more than once (é as one character or as two is the same name, as
+    /// it is on disk); the last one counts, as it does for tar.
+    var isRepeated = false
 }
 
-/// Parses `tar -tv` output (bsdtar, for any archive format), which looks like `ls -l`:
-/// `-rw-r--r--  0 mira   staff     123 Dec  6 10:00 docs/my file.txt`
+/// Parses `tar -tv --numeric-owner` output (bsdtar, for any archive format), which looks like `ls -ln`:
+/// `-rw-r--r--  0 501    20        123 Dec  6 10:00 docs/my file.txt`
 enum ArchiveListing {
     /// The entries by path, with an entry for every folder on the way: archives often don't list their folders.
     static func parse(_ output: String, now: Date = Date()) -> [String: ArchiveEntry] {
         var entries: [String: ArchiveEntry] = [:]
         for line in output.split(separator: "\n") {
-            guard let entry = parseLine(String(line), now: now) else { continue }
+            guard var entry = parseLine(String(line), now: now) else { continue }
+            entry.isRepeated = entries[entry.path] != nil
             entries[entry.path] = entry
             var folder = (entry.path as NSString).deletingLastPathComponent
             while !folder.isEmpty, entries[folder] == nil {
@@ -268,24 +351,40 @@ enum ArchiveListing {
     }
 
     static func parseLine(_ line: String, now: Date) -> ArchiveEntry? {
-        // Owner and group may be names with spaces or numbers: the size is the number before the date.
+        // Files, folders, symlinks and hard links only: no devices, pipes or sockets. Every column up to
+        // the name has a fixed form, so nothing in the name can pass for one of them.
         guard let m = line.firstMatch(
-            of: /^([\-a-zA-Z])\S*\s+\d+\s+.*?\s(\d+)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}:\d{2}|\d{4}) (.+)$/
+            of: /^([\-dlh])\S*\s+\d+\s+\d+\s+\d+\s+(\d+)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}:\d{2}|\d{4}) (.+)$/
         ) else { return nil }
         var name = String(m.6)
         let isLink = m.1 == "l"
+        var linkTarget: String?
         if isLink, let arrow = name.range(of: " -> ") { name = String(name[..<arrow.lowerBound]) }
-        if m.1 == "h", let link = name.range(of: " link to ") { name = String(name[..<link.lowerBound]) }
+        if m.1 == "h", let link = name.range(of: " link to ") {
+            linkTarget = unescape(String(name[link.upperBound...]))
+            name = String(name[..<link.lowerBound])
+        }
         name = unescape(name)
-        guard let path = normalized(name) else { return nil }
+        // A name with a line break or another control character is left out: it could not be told from
+        // two lines in a listing, and it is of no use but to deceive.
+        guard let path = normalized(name),
+              !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
+        let isDateOnly = !m.5.contains(":")
+        var modified = SFTPListing.date(month: String(m.3), day: String(m.4), timeOrYear: String(m.5), now: now)
+        // tar leaves the year out within half a year of now, before or after it, where `ls` (and so
+        // `SFTPListing`) only looks back: a date that would be older than that lies ahead.
+        if !isDateOnly, let date = modified, date < now.addingTimeInterval(-365 * 86_400 / 2) {
+            modified = Calendar.current.date(byAdding: .year, value: 1, to: date)
+        }
         return ArchiveEntry(
             path: path,
             member: name.hasSuffix("/") ? String(name.dropLast()) : name,
             isDirectory: m.1 == "d",
             size: Int64(m.2) ?? 0,
-            modified: SFTPListing.date(month: String(m.3), day: String(m.4), timeOrYear: String(m.5), now: now),
+            modified: modified,
             isSymlink: isLink,
-            isDateOnly: !m.5.contains(":"))
+            isDateOnly: isDateOnly,
+            linkTarget: linkTarget)
     }
 
     /// The path a member name stands for: no "./", no leading or trailing slash. Nil for the archive's

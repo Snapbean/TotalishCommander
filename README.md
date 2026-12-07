@@ -33,7 +33,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per panel |
 | F5 | Copy marked files (or file under cursor) to the other panel |
-| ⌥F5 | Pack marked files (or file under cursor) into a new archive in the other panel |
+| ⌥F5 | Pack marked files (or file under cursor) into a new zip archive in the other panel |
 | F6 | Move to the other panel |
 | ⇧F6 | Rename |
 | ⌃M | Multi-rename the marked files (or the file under the cursor) by a rule, with a preview |
@@ -75,21 +75,34 @@ opens it like a folder, nested folders included; the path line shows where you a
 Backspace at its top level returns to the folder it is in, with the cursor on the archive. The archive is
 listed from its index and not unpacked (a compressed tar has to be read through once, so a large one
 takes a moment). Sorting, marking, the quick filter, F3 and Return on a file work as usual: the file is
-unpacked to a temporary copy first. F5 copies files and folders out, to a local or a remote panel, as a
-normal transfer in the queue with progress, Pause and Cancel and the usual questions about existing files.
-Dates inside an archive are known to the minute, or to the day for files older than half a year.
+unpacked to a temporary copy first. An open Quick Look does not unpack the files the cursor passes; F3
+shows the one it is on. An archive inside an archive is opened with its default app, not browsed. Space
+on a folder shows the size of the files in it. F5 copies files and folders out, to a local or a remote
+panel, as a normal transfer in the queue with progress, Pause and Cancel and the usual questions about
+existing files; however many entries are marked, the archive is read through once.
+Dates inside an archive are known to the minute, or to the day for files more than half a year away.
+
+What an archive holds besides files, folders, symlinks and hard links (devices, pipes) is not listed,
+and neither is an entry with a line break or another control character in its name. Of a name that is in
+the archive several times the last one counts. Not copied out, and reported with the reason: names that
+are not UTF-8 (old zips with umlauts), two names marked together that differ only in upper and lower
+case, hard links whose target is missing from the archive, and encrypted files.
 
 Archives are read-only: nothing is added to, changed in or deleted from an existing archive. Inside one,
 F4, F6, ⇧F6, ⌃M, F7 and F8 say so instead of acting, and so do F5 / F6 when the other panel shows the
-inside of an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
+inside of an archive. Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
+is inside an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
 this Mac only: Return on an archive on a remote machine asks you to copy it here first.
 
-⌥F5 (Files → Pack…) packs the marked files and folders into a new archive. The dialog proposes a `.zip`
-in the other panel, named after the single file or after the folder the marked files are in; change the
-path or name as you like. The ending decides the format (those listed above); a name without one of them
-gets `.zip`. Packing runs in the transfer queue like a copy. The archive appears only when it is complete,
-so a cancelled or failed pack leaves nothing behind; if the name is taken you are asked whether to replace
-the existing file. Both panels must show folders on this Mac.
+⌥F5 (Files → Pack…) packs the marked files and folders into a new zip archive. The dialog proposes a
+`.zip` in the other panel, named after the single file or after the folder the marked files are in; change
+the path or name as you like. A name that does not end in `.zip` gets that ending. Packing runs in the
+transfer queue like a copy. The archive appears only when it is complete, so a cancelled or failed pack
+leaves nothing behind; if the name is taken by a file you are asked whether to replace it, and a folder
+of that name is never replaced. Both panels must show folders on this Mac.
+
+A file or folder with a line break in its name cannot be copied to or from a remote machine: the copy is
+refused with a message.
 
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
 several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces

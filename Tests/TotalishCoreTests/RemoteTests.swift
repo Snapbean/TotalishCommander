@@ -53,8 +53,14 @@ import Testing
     #expect(cal.component(.year, from: items[1].modified!) == 2026)
 }
 
-@Test func quotesSFTPPaths() {
-    #expect(SFTP.quote(#"/a b/"q"\x"#) == #""/a b/\"q\"\\x""#)
+@Test func quotesSFTPPaths() throws {
+    #expect(try SFTP.quote(#"/a b/"q"\x"#) == #""/a b/\"q\"\\x""#)
+    // A quote or backslash and a combining accent are one Character; they must still be escaped.
+    #expect(try SFTP.quote("a\"\u{301}b\\\u{301}c") == "\"a\\\"\u{301}b\\\\\u{301}c\"")
+    // A line break cannot be quoted at all: what follows it would be a command of its own.
+    for path in ["a\nb", "a\rb", "a\r\nb", "a\n!touch x\n"] {
+        #expect(throws: SFTPError.self) { try SFTP.quote(path) }
+    }
 }
 
 @Test func parsesTailscaleStatus() throws {

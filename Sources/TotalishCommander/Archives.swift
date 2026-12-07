@@ -13,7 +13,7 @@ extension MainWindowController {
         return true
     }
 
-    /// ⌥F5: pack the marked files (or the file under the cursor) into a new archive in the other panel.
+    /// ⌥F5: pack the marked files (or the file under the cursor) into a new zip archive in the other panel.
     @objc func packFiles(_ sender: Any?) {
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
@@ -29,11 +29,14 @@ extension MainWindowController {
         guard let input = Dialogs.prompt(title: "Pack \(what) into:",
                                          value: inactive.directory.displayPath + "/" + name + ".zip", confirm: "Pack"),
               !input.isEmpty else { return }
-        var target = Location.parse(input, relativeTo: inactive.directory)
-        guard !target.isRemote else { return showError(local) }
-        // The name decides the format (.zip, .tar.gz, …); without one of those endings it is a zip.
-        if !Archive.isArchive(target.lastPathComponent) { target.appendPathExtension("zip") }
-        let replacing = FileManager.default.fileExists(atPath: target.path)
+        let typed = Location.parse(input, relativeTo: inactive.directory)
+        guard !typed.isRemote else { return showError(local) }
+        let target = Archive.zipTarget(typed)
+        var isFolder: ObjCBool = false
+        let replacing = FileManager.default.fileExists(atPath: target.path, isDirectory: &isFolder)
+        if isFolder.boolValue {
+            return showError("\(target.path) is a folder, and a folder is not replaced by an archive.\nChoose another name.")
+        }
         if replacing {
             guard Dialogs.confirm(title: "Replace \"\(target.lastPathComponent)\"?",
                                   message: "\(target.path) already exists. Nothing can be added to an archive: "

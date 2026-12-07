@@ -227,9 +227,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
                 apply(list, at: target, focus: focus)
             case .failure(let error):
                 updateStatus()
-                if target == directory, target.isArchive, !FileManager.default.fileExists(atPath: target.archiveFile.path) {
-                    navigate(to: target.diskFolder) // the archive shown here is gone: leave it
-                    return
+                if target == directory, target.isArchive {
+                    // The archive shown here is gone or can no longer be read: leave it, or every refresh
+                    // (the window becoming active again, as it does when the message closes) would fail anew.
+                    let fm = FileManager.default
+                    var folder = target.diskFolder
+                    while !fm.fileExists(atPath: folder.path), folder.path != "/" { folder = folder.deletingLastPathComponent() }
+                    navigate(to: folder, focus: target.archiveFile.lastPathComponent)
+                    guard fm.fileExists(atPath: target.archiveFile.path) else { return }
                 }
                 delegate?.showError("Cannot open \(target.displayPath):\n\(error.localizedDescription)")
             }
