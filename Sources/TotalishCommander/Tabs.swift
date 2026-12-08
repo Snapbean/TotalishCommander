@@ -229,6 +229,7 @@ final class TabStrip: NSView {
     private let stack = NSStackView()
     private let scroll = NSScrollView()
     static let minimumTabWidth: CGFloat = 96
+    static let preferredTabWidth: CGFloat = 180
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -241,15 +242,15 @@ final class TabStrip: NSView {
         scroll.hasHorizontalScroller = false
         scroll.hasVerticalScroller = false
         scroll.verticalScrollElasticity = .none
-        // As wide as the strip while the tabs fit, wider (and scrolling) when their minimum widths need more.
-        let fill = stack.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
-        fill.priority = .defaultLow
+        // The tabs keep their preferred width while they fit, shrink together when they don't, and
+        // scroll once their minimum widths need more than the strip has.
+        let fit = stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.contentView.widthAnchor)
+        fit.priority = NSLayoutConstraint.Priority(40) // above the preferred width, too weak to widen the panel
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             stack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             stack.bottomAnchor.constraint(equalTo: scroll.contentView.bottomAnchor),
-            stack.widthAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.widthAnchor),
-            fill,
+            fit,
         ])
         let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab")!,
                            target: self, action: #selector(addClicked))
@@ -261,8 +262,9 @@ final class TabStrip: NSView {
             addSubview(v)
         }
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scroll.topAnchor.constraint(equalTo: topAnchor),
+            // The tabs stand on the panel, clear of its rounded corner.
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
             scroll.heightAnchor.constraint(equalToConstant: 22),
             add.leadingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: 4),
             add.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
@@ -282,6 +284,9 @@ final class TabStrip: NSView {
             item.onClose = { [weak self] in self?.onClose?(index) }
             item.close.isHidden = tabs.count == 1 // the last tab stays
             item.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumTabWidth).isActive = true
+            let preferred = item.widthAnchor.constraint(equalToConstant: Self.preferredTabWidth)
+            preferred.priority = NSLayoutConstraint.Priority(30)
+            preferred.isActive = true
             stack.addArrangedSubview(item)
         }
         layoutSubtreeIfNeeded()
@@ -336,6 +341,7 @@ final class TabItem: NSView {
             close.widthAnchor.constraint(equalToConstant: 10),
             close.heightAnchor.constraint(equalToConstant: 10),
         ])
+        clipsToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
         setAccessibilityLabel(locked ? "\(title), locked" : title)
@@ -345,9 +351,12 @@ final class TabItem: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard isSelected else { return }
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
-        Theme.panelBackground.setFill()
+        // Rounded at the top only: the lower corners lie below the bounds and are clipped away.
+        var frame = bounds.insetBy(dx: 0.5, dy: 0.5)
+        frame.origin.y -= 6
+        frame.size.height += 6
+        let shape = NSBezierPath(roundedRect: frame, xRadius: 5, yRadius: 5)
+        (isSelected ? Theme.panelBackground : Theme.headerInactive).setFill()
         shape.fill()
         Theme.border.setStroke()
         shape.stroke()
