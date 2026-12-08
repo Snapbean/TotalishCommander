@@ -37,6 +37,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// so it is re-read before every use and written back after every change.
     private var history = VisitHistory()
     private let historyFile: URL
+    /// The favorites (⌘D), in a plain-text file next to the visited folders.
+    let favoritesFile: URL
 
     private enum Keys {
         static let hidden = "showHidden"
@@ -45,6 +47,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// `historyFile` is only given by tests, which must not write the user's.
     init(historyFile: URL = .applicationSupportDirectory.appendingPathComponent("TotalishCommander/visited-folders.txt")) {
         self.historyFile = historyFile
+        favoritesFile = historyFile.deletingLastPathComponent().appendingPathComponent("favorites.txt")
         let defaults = UserDefaults.standard
         let home = FileManager.default.homeDirectoryForCurrentUser
         leftSide = PanelSide(Self.restoredTabs(left: true, fallback: home))
@@ -761,6 +764,8 @@ extension MainWindowController: NSMenuItemValidation {
             return !visibleFolders.isEmpty
         case #selector(compareFolders(_:)), #selector(synchronizeFolders(_:)):
             return canCompareFolders
+        case #selector(showFavorites(_:)), #selector(addFavorite(_:)), #selector(removeFavorite(_:)):
+            return validateFavorites(menuItem)
         case #selector(packFiles(_:)):
             return applies(.pack) && !active.selectedSources.isEmpty
         case #selector(newTab(_:)), #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)),

@@ -107,6 +107,67 @@ import Testing
         try await wait("the transfer has ended") { controller.transfers.jobs.isEmpty }
     }
 
+    // MARK: - Favorites
+
+    /// The ⌘D menu lists the favorites, kept in a scratch file next to the visited folders; Add and
+    /// Remove follow the active panel's folder, and choosing a favorite respects a locked tab.
+    @Test func favoritesAreAddedListedOpenedAndRemoved() async throws {
+        let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
+        let panel = controller.left
+        #expect(controller.favoritesFile == root.appendingPathComponent("favorites.txt"))
+        func items() -> [NSMenuItem] { controller.favoritesMenu().items }
+        func enabled(_ action: Selector) -> Bool {
+            controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: ""))
+        }
+        let add = #selector(MainWindowController.addFavorite(_:)), remove = #selector(MainWindowController.removeFavorite(_:))
+
+        #expect(items().map(\.title) == ["No Favorites", "", "Add Current Folder", "Remove Current Folder"])
+        #expect(enabled(add) && !enabled(remove))
+
+        controller.addFavorite(nil)
+        panel.navigate(to: target)
+        controller.addFavorite(nil)
+        controller.addFavorite(nil) // a favorite is listed once
+        #expect(items().map(\.title) == [source.path, target.path, "", "Add Current Folder", "Remove Current Folder"])
+        #expect(!enabled(add) && enabled(remove))
+        #expect(try String(contentsOf: controller.favoritesFile, encoding: .utf8).hasSuffix("\(source.path)\n\(target.path)\n"))
+
+        // Choosing a favorite goes there; from a locked tab, in a new tab.
+        controller.goToFavorite(items()[0])
+        #expect(panel.directory == source)
+        controller.leftSide.toggleLock()
+        controller.goToFavorite(items()[1])
+        try await wait("the favorite opens in a new tab") { controller.leftSide.tabs.count == 2 }
+        #expect(controller.left.directory == target && panel.isLocked && panel.directory == source)
+
+        controller.removeFavorite(nil)
+        #expect(items().map(\.title) == [source.path, "", "Add Current Folder", "Remove Current Folder"])
+        #expect(enabled(add) && !enabled(remove))
+    }
+
+    /// A remote folder is a favorite as `host:/path`; the inside of an archive and search results are none.
+    @Test func aRemoteFolderIsAFavoriteAndSearchResultsAreNot() async throws {
+        let source = root.appendingPathComponent("source")
+        let remote = URL.remote(host: SFTP.loopbackHost, path: source.path)
+        let panel = controller.left
+        let add = NSMenuItem(title: "", action: #selector(MainWindowController.addFavorite(_:)), keyEquivalent: "")
+        panel.navigate(to: remote)
+        try await wait("the remote folder is listed") { panel.directory == remote }
+        controller.addFavorite(nil)
+        let favorite = try #require(controller.favoritesMenu().items.first)
+        #expect(favorite.title == "\(SFTP.loopbackHost):\(source.path)")
+
+        panel.navigate(to: source)
+        controller.goToFavorite(favorite)
+        try await wait("the remote favorite is listed") { panel.directory == remote }
+
+        controller.feed([], in: source)
+        try await wait("the results are shown") { panel.directory.isSearch }
+        #expect(!controller.validateMenuItem(add))
+        controller.addFavorite(nil)
+        #expect(controller.favoritesMenu().items.count == 4) // still the one favorite
+    }
+
     // MARK: - Command palette
 
     /// The palette's commands as ⌘K lists them now: from the app's menu, validated by this window.

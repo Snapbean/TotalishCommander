@@ -25,7 +25,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | Space | Mark / unmark file, move down; marking a folder also calculates its size |
 | ⌥⇧Return | Calculate the size of every folder shown in the active panel |
 | ⌘A / ⌘⇧A | Mark all / unmark all |
-| ⌘S / ⌘D, Num+ / Num− | Mark / unmark the files matching a pattern (`*.jpg`, `report-*`) |
+| ⌘S / ⌘⇧D, Num+ / Num− | Mark / unmark the files matching a pattern (`*.jpg`, `report-*`) |
 | ⌘I, Num* | Invert the marks |
 | ⌘F | Quick filter: narrows the active panel as you type; Return or ↓ goes back to the list, Esc clears the filter |
 | typing letters | Jump to file by name |
@@ -48,6 +48,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘R | Refresh |
 | ⌘⇧. | Show / hide hidden files |
 | ⌘⇧G | The same go-to list for the active panel: type parts of a visited folder (`dev tot`) or a path (`~`, relative paths, file paths, `host:/path`) |
+| ⌘D | Favorites: a menu of bookmarked folders at the active panel, with Add Current Folder and Remove Current Folder |
 | ⌘⇧H | Home |
 | ⌘= | Show the active panel's folder in the other panel |
 | F9 | Open a terminal in the active panel's folder (remote: `ssh` to the machine, in that folder) |
@@ -92,7 +93,7 @@ listed again also when it is in the background. While the go-to list (⌥F1 / �
 is open the tab commands are switched off.
 
 ⌘L locks a tab to its folder, shown by a lock in the strip. Whatever would change the folder of a locked
-tab, Return on a folder or an archive, Backspace, ⌘⇧G, ⌥F1 / ⌥F2, ⌘⇧H, ⌘= from the other panel, opens
+tab, Return on a folder or an archive, Backspace, ⌘⇧G, ⌥F1 / ⌥F2, ⌘D, ⌘⇧H, ⌘= from the other panel, opens
 that folder in a new tab right of it instead, and the locked tab stays as it is. ⌘L again unlocks it. A
 locked tab whose folder is deleted is unlocked and moves to the nearest folder that still exists, like
 any other tab.
@@ -270,6 +271,14 @@ the last one in the folder's own name. ↑/↓ pick another match, Return opens 
 The visited folders live in a plain-text file, `~/Library/Application Support/TotalishCommander/visited-folders.txt`
 (one line per folder: visits, last visit, path). Go → Edit Visited Folders… opens it in your text editor;
 edit or delete lines and save, the app re-reads it the next time it is needed.
+
+⌘D opens the favorites, a short menu of bookmarked folders at the active panel: ↑/↓ and Return (or a click)
+take the panel there, in a new tab when the tab is locked. Add Current Folder and Remove Current Folder at
+its end bookmark the active panel's folder or drop it; both are also in the Go menu and so in the command
+palette. Remote folders (`host:/path`) can be favorites, the inside of an archive and search results cannot.
+A favorite whose folder no longer exists says so and offers to remove it. The favorites live in
+`~/Library/Application Support/TotalishCommander/favorites.txt`, one folder per line in the order of the
+menu; edit, reorder or delete lines in a text editor, the file is re-read every time it is needed.
 
 The command palette (⌘K) lists everything in the menu bar, so every action and its shortcut can be found
 without this table. Matching is fuzzy: the letters you type must occur in that order, in the action's name or

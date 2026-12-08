@@ -1,7 +1,7 @@
 import AppKit
 import TotalishCore
 
-// MARK: - Commands (⌘S / ⌘D / ⌘I / ⌘F, or Num+ / Num− / Num* on a keyboard with a keypad)
+// MARK: - Commands (⌘S / ⌘⇧D / ⌘I / ⌘F, or Num+ / Num− / Num* on a keyboard with a keypad)
 
 extension MainWindowController {
     @objc func markByPattern(_ sender: Any?) { markByPattern(true) }
