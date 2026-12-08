@@ -9,6 +9,7 @@ import Testing
 final class FakeWindow: PanelControllerDelegate {
     var side: PanelSide!
     var began = 0, ended = 0, errors: [String] = []
+    var drops: [(sources: [URL], destination: URL, move: Bool)] = []
 
     func panelDidBecomeActive(_ panel: PanelController) {}
     func panelRequestsSwitch(_ panel: PanelController) {}
@@ -19,6 +20,10 @@ final class FakeWindow: PanelControllerDelegate {
     func panelRequestsOpenRemoteFile(_ panel: PanelController, _ item: FileItem) {}
     func panelRequestsNewTab(_ panel: PanelController, at url: URL, focus: String?) {
         side.open(url, focus: focus, from: panel)
+    }
+    func panel(_ panel: PanelController, dropped sources: [URL], from source: PanelController?, into destination: URL,
+               move: Bool) {
+        drops.append((sources, destination, move))
     }
     func beginActivity(_ description: String) -> UUID {
         began += 1

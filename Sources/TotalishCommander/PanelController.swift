@@ -12,6 +12,7 @@ protocol PanelControllerDelegate: AnyObject {
     func panelCursorDidMove(_ panel: PanelController)
     func panelRequestsOpenRemoteFile(_ panel: PanelController, _ item: FileItem)
     func panelRequestsNewTab(_ panel: PanelController, at url: URL, focus: String?)
+    func panel(_ panel: PanelController, dropped sources: [URL], from source: PanelController?, into destination: URL, move: Bool)
     func beginActivity(_ description: String) -> UUID
     func endActivity(_ id: UUID)
     func showError(_ message: String)
@@ -35,6 +36,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private(set) var allItems: [FileItem] = []
     private(set) var filter = ""
     private(set) var marked: Set<URL> = []
+    /// The files of the drag that started in this panel, while it lasts.
+    var dragged: [URL] = []
     var showHidden = false
     private(set) var sortOrder: FileSortOrder
     /// Folder sizes calculated with Space or ⌥⇧Return, by URL. Forgotten whenever the folder is listed again.
@@ -147,6 +150,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         table.commandDelegate = self
         table.target = self
         table.doubleAction = #selector(doubleClicked)
+        enableDragAndDrop()
 
         let scroll = NSScrollView()
         scroll.documentView = table

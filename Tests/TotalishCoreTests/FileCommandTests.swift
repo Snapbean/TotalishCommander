@@ -40,4 +40,37 @@ struct FileCommandTests {
         #expect(applying(in: folder, other: results) == [.delete, .edit, .rename, .multiRename, .newFolder])
         #expect(applying(in: archive, other: results) == [])
     }
+
+    // MARK: - Drag and drop
+
+    @Test func aDragCarriesTheMarkedFilesOrElseTheDraggedOne() {
+        let (a, b, c) = (folder.appendingPathComponent("a"), folder.appendingPathComponent("b"), folder.appendingPathComponent("c"))
+        #expect(FileDrop.sources(marked: [], dragged: c) == [c])
+        #expect(FileDrop.sources(marked: [a, b], dragged: c) == [a, b])
+        #expect(FileDrop.sources(marked: [a, b], dragged: a) == [a, b])
+    }
+
+    @Test func aDropIsTakenWhereCopyOrMoveApply() {
+        for source in [folder, remote, archive, results] {
+            for target in [other, remote, archive, results] {
+                #expect(FileDrop.allows(move: false, from: source, to: target) == FileCommand.copy.applies(in: source, other: target))
+                #expect(FileDrop.allows(move: true, from: source, to: target) == FileCommand.move.applies(in: source, other: target))
+            }
+        }
+        // Out of an archive files are copied, never moved; nothing is dropped into one or into search results.
+        #expect(FileDrop.allows(move: false, from: archive, to: other))
+        #expect(!FileDrop.allows(move: true, from: archive, to: other))
+        #expect(!FileDrop.allows(move: false, from: folder, to: archive))
+        #expect(!FileDrop.allows(move: false, from: folder, to: results))
+        #expect(FileDrop.allows(move: true, from: results, to: remote))
+    }
+
+    @Test func filesFromAnotherAppAreDroppedIntoFoldersOnly() {
+        for move in [false, true] {
+            #expect(FileDrop.allows(move: move, from: nil, to: other))
+            #expect(FileDrop.allows(move: move, from: nil, to: remote))
+            #expect(!FileDrop.allows(move: move, from: nil, to: archive))
+            #expect(!FileDrop.allows(move: move, from: nil, to: results))
+        }
+    }
 }

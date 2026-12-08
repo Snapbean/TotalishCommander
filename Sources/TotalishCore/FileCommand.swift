@@ -20,3 +20,17 @@ public enum FileCommand: CaseIterable, Sendable {
         }
     }
 }
+
+/// Drag and drop is F5 / F6 with the mouse: a drop is taken where the command would be.
+public enum FileDrop {
+    /// What a drag out of a panel carries: the marked files, or the dragged one when none is marked.
+    public static func sources(marked: [URL], dragged: URL) -> [URL] {
+        marked.isEmpty ? [dragged] : marked
+    }
+
+    /// Whether files dragged out of a panel showing `source` may be dropped, as a move or as a copy, into
+    /// a panel showing `target`. Files dragged out of another app (no `source`) are files on this Mac.
+    public static func allows(move: Bool, from source: URL?, to target: URL) -> Bool {
+        (move ? FileCommand.move : .copy).applies(in: source ?? URL(fileURLWithPath: "/", isDirectory: true), other: target)
+    }
+}

@@ -274,9 +274,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
                                          confirm: verb) else { return }
         // The dialog shows the target panel's path, so read the input on that panel's machine:
         // "/Users/…" typed while the active panel is remote still means this Mac when the target is local.
-        let destination = Location.parse(input, relativeTo: inactive.directory)
-        let origin = origin // the tabs may be others by the time the plan is made
+        transfer(kind, sources, to: Location.parse(input, relativeTo: inactive.directory), from: origin)
+    }
 
+    /// Copies or moves `sources` to `destination` in the transfer queue, after asking about the files that
+    /// exist there. `origin` is the tabs it was started in: they may be others by the time the plan is made.
+    func transfer(_ kind: TransferKind, _ sources: [URL], to destination: URL, from origin: Origin) {
+        let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
         Task {
             // Planning may need the network (does the target exist? what would be overwritten?).
             let checking = beginActivity("Checking \(destination.displayPath) …")

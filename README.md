@@ -78,6 +78,17 @@ Files you change while a transfer is paused or queued are not lost: a local file
 was being copied is not kept at the target but reported, and a move deletes only the files that are still
 as they were copied; the others stay in the source and are listed when the transfer ends.
 
+Files can also be dragged. A drag takes the marked files, or the row you drag when nothing is marked
+(never `..`). Dropped on the other panel it copies them to the folder shown there, dropped on a folder row
+into that folder; hold ⌘ when you drop to move instead, as in Finder. There is no dialog asking where to:
+the drop is the answer. From there on it is F5 / F6: the same questions about existing files, the same
+queue and progress bars. Dropped in Finder or another app, the files are offered as file URLs, to copy
+only; files on a remote machine or inside an archive have none, so they can be dragged to the other panel
+but not out of the app. Files dragged in from Finder or another app are copied to the panel, or moved with
+⌘ where that app allows it. A drop is refused where F5 / F6 are switched off: nothing is dropped into an
+archive or into search results, and nothing is moved out of an archive. It is also refused within one
+panel, and while the go-to list is open. The keyboard works as before.
+
 Each panel has tabs (menu Tabs). ⌘T opens the folder you are in once more, in a new tab right of the
 current one, with the cursor on the same file and the same sort order; from there the tab goes its own
 way. Every tab keeps its own folder, cursor, marks, sort order, quick filter and folder sizes; coming
