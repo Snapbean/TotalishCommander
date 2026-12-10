@@ -161,10 +161,18 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
         let loc = shown[row]
         let cell = FileCellView()
         let text = NSMutableAttributedString(
-            string: (loc.available ? "● " : "○ ") + loc.title,
+            string: (loc.available ? "● " : "○ ") + loc.title + "   ",
             attributes: [.font: Theme.font])
-        text.append(NSAttributedString(string: "   " + loc.detail, attributes: [.font: Theme.smallFont]))
-        // An attributed label wraps unless its own paragraph style says to truncate.
+        // A detail too long for the row loses its middle: a path keeps both ends.
+        let room = (tableColumn?.width ?? tableView.bounds.width) - 12 - ceil(text.size().width)
+        let fits = Int(room / ("0" as NSString).size(withAttributes: [.font: Theme.smallFont]).width)
+        var detail = loc.detail
+        if detail.count > fits, fits > 2 {
+            detail = detail.prefix((fits - 1) / 2) + "…" + detail.suffix(fits - 1 - (fits - 1) / 2)
+        }
+        text.append(NSAttributedString(string: detail, attributes: [.font: Theme.smallFont]))
+        // Whatever still doesn't fit is cut at the end: an attributed label wraps unless its own
+        // paragraph style says to truncate.
         let oneLine = NSMutableParagraphStyle()
         oneLine.lineBreakMode = .byTruncatingTail
         text.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: text.length))
