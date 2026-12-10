@@ -164,6 +164,10 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
             string: (loc.available ? "● " : "○ ") + loc.title,
             attributes: [.font: Theme.font])
         text.append(NSAttributedString(string: "   " + loc.detail, attributes: [.font: Theme.smallFont]))
+        // An attributed label wraps unless its own paragraph style says to truncate.
+        let oneLine = NSMutableParagraphStyle()
+        oneLine.lineBreakMode = .byTruncatingTail
+        text.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: text.length))
         let tf = NSTextField(labelWithAttributedString: text)
         tf.lineBreakMode = .byTruncatingTail
         tf.translatesAutoresizingMaskIntoConstraints = false
