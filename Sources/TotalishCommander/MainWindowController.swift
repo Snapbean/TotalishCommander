@@ -443,6 +443,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// Rows for the go-to picker: the places matching the query, then the visited folders matching it
     /// (zoxide-style, best first), and the typed path itself, which leads when it is clearly a path or exists.
+    /// A typed local path that doesn't exist gets no row.
     private func goToRows(for query: String, in panel: PanelController, places: [PickerLocation]) -> [PickerLocation] {
         let fm = FileManager.default
         let input = query.trimmingCharacters(in: .whitespaces)
@@ -468,8 +469,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
         let url = Location.parse(input, relativeTo: panel.directory)
         let exists = !url.isRemote && fm.fileExists(atPath: url.path)
+        guard url.isRemote || exists else { return rows } // a local path that isn't there is no row
         let typed = PickerLocation(title: input, detail: "typed path → \(url.displayPath)",
-                                   available: url.isRemote || exists, target: .path(input))
+                                   available: true, target: .path(input))
         let namesHost = Location.parse(input, relativeTo: URL(fileURLWithPath: "/")).isRemote
         let isExplicit = namesHost || ["/", "~", "."].contains(input.prefix(1))
         return isExplicit || exists ? [typed] + rows : rows + [typed]

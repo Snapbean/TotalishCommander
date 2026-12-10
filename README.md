@@ -277,7 +277,7 @@ two different folders, neither inside the other, also not by way of a symlink.
 The go-to list ranks the folders you visited by how often and how recently you opened them, like
 [zoxide](https://github.com/ajeetdsouza/zoxide): the words you type must occur in the path in that order,
 the last one in the folder's own name. ↑/↓ pick another match, Return opens it. A typed path that exists
-(or starts with `/`, `~`, `.` or `host:`) comes first.
+(or starts with `/`, `~`, `.` or `host:`) comes first; one on this Mac that doesn't exist is not listed.
 
 The visited folders live in a plain-text file, `~/Library/Application Support/TotalishCommander/visited-folders.txt`
 (one line per folder: visits, last visit, path). Go → Edit Visited Folders… opens it in your text editor;
