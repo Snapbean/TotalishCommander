@@ -189,7 +189,7 @@ pre .c { color: var(--dim); }
 }
 .ph span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .pw.active .ph { background: var(--cursor); color: #fff; }
-.cols, .row { display: grid; grid-template-columns: minmax(0, 1fr) 4.5ch 9.5ch 16.5ch; column-gap: 12px; }
+.cols, .row { display: grid; grid-template-columns: minmax(0, 1fr) 5.5ch 9.5ch 16.5ch; column-gap: 12px; }
 .cols {
   padding: 7px 12px 6px; border-bottom: 1px solid var(--border);
   font-size: 10px; font-weight: 700; letter-spacing: .08em; color: var(--dim);
@@ -216,7 +216,7 @@ pre .c { color: var(--dim); }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; height: 19px;
 }
 @container panel (max-width: 400px) {
-  .cols, .row { grid-template-columns: minmax(0, 1fr) 4.5ch 9.5ch; }
+  .cols, .row { grid-template-columns: minmax(0, 1fr) 5.5ch 9.5ch; }
   .cols span:nth-child(4), .row span:nth-child(4) { display: none; }
 }
 @container panel (max-width: 250px) {
@@ -234,6 +234,9 @@ pre .c { color: var(--dim); }
 }
 .fk b { color: var(--key-label); }
 .fk.down, .fk:active { background: var(--key-pressed); }
+@container win (max-width: 780px) {
+  .fk { font-size: 10px; gap: 3px; }
+}
 @container win (max-width: 620px) {
   .fkeys { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .fk.minor { display: none; }
