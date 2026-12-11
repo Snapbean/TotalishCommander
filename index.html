@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TotalishCommander, a two-panel file manager for macOS</title>
+<meta name="description" content="A keyboard-first, two-panel file manager for macOS, inspired by Total Commander. Archives open like folders, Tailscale machines open over SFTP, copies run in a queue.">
+<meta property="og:title" content="TotalishCommander">
+<meta property="og:description" content="A keyboard-first, two-panel file manager for macOS, inspired by Total Commander.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="./"><img src="favicon.svg" alt="" width="28" height="28"> TotalishCommander</a>
+  <nav>
+    <a href="#keys">Keys</a>
+    <a href="#build">Build</a>
+    <a href="https://github.com/Flyingdot/TotalishCommander">Source</a>
+  </nav>
+</header>
+
+<main>
+
+<section class="hero">
+  <h1>A two-panel file manager for the Mac, run from the keyboard.</h1>
+  <p class="lede">TotalishCommander takes its layout and its keys from Total Commander. Two file lists side by side, Tab between them, Space to mark, F5 to copy across. It opens archives like folders and reaches the machines on your Tailscale network over SFTP.</p>
+
+  <div class="win hero-win" id="hero" tabindex="0" role="application"
+       aria-label="A working model of TotalishCommander. Arrow keys move the cursor, Space marks, Tab switches panel, Return opens, Backspace goes up, F5 copies, F6 moves, F7 makes a folder, F8 deletes.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>TotalishCommander</span></div>
+    <div class="wb"></div>
+    <span class="cap" aria-hidden="true"></span>
+  </div>
+  <p class="hint" id="hero-hint">This window is a working model. Click it and use the keys: <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Space</kbd> <kbd>Tab</kbd> <kbd>Return</kbd> <kbd>Backspace</kbd> <kbd>F5</kbd> <kbd>F6</kbd> <kbd>F7</kbd> <kbd>F8</kbd>. The function keys at its bottom work too.</p>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Copies wait in line. You keep working.</h2>
+    <p>F5 copies the marked files to the folder in the other panel, F6 moves them. Every transfer gets its own progress bar, and they run one after another in the order you started them. Pause one and the next one starts.</p>
+    <p>When the connection to a remote machine drops, the bar says Interrupted. Resume continues after the bytes that already arrived.</p>
+    <p class="keys"><span class="kp"><kbd>F5</kbd> copy</span> <span class="kp"><kbd>F6</kbd> move</span> <span class="kp"><kbd>⌘P</kbd> pause or resume</span> <span class="kp"><kbd>⌘.</kbd> cancel</span></p>
+  </div>
+  <figure class="win" data-scene="queue" role="img" aria-label="Three transfers in a queue. The first is paused, the second runs and finishes, the third is interrupted and resumed.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>TotalishCommander</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Go to a folder by typing a bit of its path.</h2>
+    <p>⌘⇧G lists the folders you have opened, ranked by how often and how recently you went there, the way zoxide does it. Type words from the path in order. The last word has to be in the folder's own name.</p>
+    <p>A typed path works too: <code>~</code>, <code>/Volumes</code>, <code>../shared</code> or <code>host:/path</code>. ⌘D keeps a short list of favorites.</p>
+    <p class="keys"><span class="kp"><kbd>⌘⇧G</kbd> go to</span> <span class="kp"><kbd>⌘D</kbd> favorites</span> <span class="kp"><kbd>⌘⇧H</kbd> home</span></p>
+  </div>
+  <figure class="win" data-scene="goto" role="img" aria-label="The go-to list. Typing proj web narrows the visited folders to the ones matching, and Return opens the first.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>TotalishCommander</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Your other machines open in a panel.</h2>
+    <p>⌥F1 and ⌥F2 list the machines on your Tailscale network below this Mac's volumes. Pick one and its home folder opens over SFTP, with your own <code>~/.ssh/config</code>, keys and agent. Copy between this Mac and a machine, or from one machine to another.</p>
+    <p>The one requirement is that <code>ssh machine</code> works in Terminal without asking anything. Linux, macOS and Windows with OpenSSH all work. F9 opens an ssh session in the panel's folder.</p>
+    <p class="keys"><span class="kp"><kbd>⌥F1</kbd> left panel</span> <span class="kp"><kbd>⌥F2</kbd> right panel</span> <span class="kp"><kbd>F9</kbd> terminal</span></p>
+  </div>
+  <figure class="win" data-scene="remote" role="img" aria-label="Alt F1 lists volumes and Tailscale machines. Picking the machine nas opens its home folder, and F5 copies two files there.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>TotalishCommander</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Archives open like folders.</h2>
+    <p>Return on a <code>.zip</code>, <code>.tar.gz</code>, <code>.tar.xz</code> or <code>.7z</code> lists it from its index, without unpacking it. Walk into its folders, mark files and copy them out with F5, through the same queue as any other copy. Backspace at the top brings you back with the cursor on the archive.</p>
+    <p>Archives are read-only. To make one, mark files and press ⌥F5 for a new zip.</p>
+    <p class="keys"><span class="kp"><kbd>Return</kbd> open</span> <span class="kp"><kbd>F5</kbd> copy out</span> <span class="kp"><kbd>⌥F5</kbd> pack</span></p>
+  </div>
+  <figure class="win" data-scene="archive" role="img" aria-label="Return on a tar.gz archive shows its contents. Two fonts are marked inside it and copied to the other panel.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>TotalishCommander</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Rename forty photos and see every new name first.</h2>
+    <p>⌃M builds new names from a pattern: <code>[N]</code> the name, <code>[E]</code> the extension, <code>[C]</code> a counter, <code>[D]</code> the date. Add search and replace, as plain text or a regular expression, and a case rule.</p>
+    <p>A new name that is taken shows in red and Rename stays off until you fix it. ⌘Z puts the old names back.</p>
+    <p class="keys"><span class="kp"><kbd>⌃M</kbd> multi-rename</span> <span class="kp"><kbd>⌘Z</kbd> undo</span> <span class="kp"><kbd>⇧F6</kbd> rename one</span></p>
+  </div>
+  <figure class="win" data-scene="rename" role="img" aria-label="Multi-rename. The pattern lisbon-[C].[E] collides with an existing file, so the row turns red. Starting the counter at 2 fixes it, and lowercase changes JPG to jpg.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>Multi-Rename</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Compare two folders, then make them match.</h2>
+    <p>⇧F2 marks what differs between the two panels. ⌃S goes through every subfolder as well and lists what it would copy, and which way. Change a row with ← or →, skip it with Space.</p>
+    <p>Nothing changes until you press Synchronize. Nothing gets deleted unless you set a row to delete.</p>
+    <p class="keys"><span class="kp"><kbd>⇧F2</kbd> compare</span> <span class="kp"><kbd>⌃S</kbd> synchronize</span></p>
+  </div>
+  <figure class="win" data-scene="sync" role="img" aria-label="Synchronize lists five differences between a local and a remote folder with the direction of each copy, then runs.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>Synchronize Folders</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Find files, then treat the results as a folder.</h2>
+    <p>⌥F7 searches below the current folder by name and by text inside the files. It runs <code>find</code> and <code>grep</code>, on this Mac or over ssh on the remote machine.</p>
+    <p>⌘⇧F puts the results into the panel. Mark them, view them, copy or delete them like files in any folder.</p>
+    <p class="keys"><span class="kp"><kbd>⌥F7</kbd> find</span> <span class="kp"><kbd>⌘⇧F</kbd> results to panel</span></p>
+  </div>
+  <figure class="win" data-scene="find" role="img" aria-label="Find files: markdown files containing TODO are found and then listed in a panel.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>Find Files</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Tabs, and tabs that stay where you put them.</h2>
+    <p>⌘T opens the folder again in a new tab. Each tab keeps its cursor, marks, sort order and filter. ⌘L locks a tab: anything that would take it elsewhere opens a new tab next to it.</p>
+    <p>Tabs come back at launch with their folder, sort order and lock.</p>
+    <p class="keys"><span class="kp"><kbd>⌘T</kbd> new</span> <span class="kp"><kbd>⌘W</kbd> close</span> <span class="kp"><kbd>⌃Tab</kbd> next</span> <span class="kp"><kbd>⌘L</kbd> lock</span></p>
+  </div>
+  <figure class="win" data-scene="tabs" role="img" aria-label="A new tab is opened and locked. Opening a folder from the locked tab puts it in another new tab.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>TotalishCommander</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="feature">
+  <div class="text">
+    <h2>Every command is three letters away.</h2>
+    <p>⌘K lists everything in the menu bar with its shortcut. Type letters in order: <code>sbs</code> finds Sort by Size, <code>mt</code> finds Move to Trash. Commands that can't run right now are greyed out.</p>
+    <p>Light, dark, or whatever macOS uses. That is in the palette too.</p>
+    <p class="keys"><span class="kp"><kbd>⌘K</kbd> command palette</span></p>
+  </div>
+  <figure class="win" data-scene="palette" role="img" aria-label="The command palette: typing sbs finds Sort by Size, and typing dark switches the window to the dark appearance.">
+    <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>TotalishCommander</span></div>
+    <div class="wb" aria-hidden="true"></div><span class="cap" aria-hidden="true"></span>
+  </figure>
+</section>
+
+<section class="ref" id="keys">
+  <h2>Keys</h2>
+  <p>On a Mac keyboard the F-keys need <kbd>fn</kbd>, unless you switch on <i>Use F1, F2, etc. keys as standard function keys</i> in System Settings → Keyboard.</p>
+  <div class="keygroups">
+    <div class="kg"><h3>Moving around</h3><dl>
+      <div><dt><kbd>Tab</kbd></dt><dd>Switch panel</dd></div>
+      <div><dt><kbd>Return</kbd></dt><dd>Open folder, archive or file</dd></div>
+      <div><dt><kbd>Backspace</kbd></dt><dd>Parent folder, cursor on the one you left</dd></div>
+      <div><dt><kbd>⌘⇧G</kbd></dt><dd>Go to a visited folder or a typed path</dd></div>
+      <div><dt><kbd>⌥F1</kbd> <kbd>⌥F2</kbd></dt><dd>Volumes and Tailscale machines, left or right</dd></div>
+      <div><dt><kbd>⌘D</kbd></dt><dd>Favorites</dd></div>
+      <div><dt><kbd>⌘=</kbd></dt><dd>Same folder in the other panel</dd></div>
+      <div><dt><kbd>a–z</kbd></dt><dd>Jump to a file by name</dd></div>
+    </dl></div>
+    <div class="kg"><h3>Marking</h3><dl>
+      <div><dt><kbd>Space</kbd></dt><dd>Mark and move down. On a folder, also its size</dd></div>
+      <div><dt><kbd>⌘A</kbd> <kbd>⌘⇧A</kbd></dt><dd>Mark all, unmark all</dd></div>
+      <div><dt><kbd>⌘S</kbd> <kbd>⌘⇧D</kbd></dt><dd>Mark or unmark by pattern, <code>*.jpg;*.png</code></dd></div>
+      <div><dt><kbd>⌘I</kbd></dt><dd>Invert the marks</dd></div>
+      <div><dt><kbd>⌘F</kbd></dt><dd>Quick filter as you type</dd></div>
+      <div><dt><kbd>⌥⇧Return</kbd></dt><dd>Size of every folder shown</dd></div>
+    </dl></div>
+    <div class="kg"><h3>Files</h3><dl>
+      <div><dt><kbd>F3</kbd></dt><dd>Quick Look</dd></div>
+      <div><dt><kbd>F4</kbd></dt><dd>Edit in your text editor, remote files upload on save</dd></div>
+      <div><dt><kbd>F5</kbd> <kbd>F6</kbd></dt><dd>Copy, move to the other panel</dd></div>
+      <div><dt><kbd>⌥F5</kbd></dt><dd>Pack into a zip</dd></div>
+      <div><dt><kbd>⇧F6</kbd> <kbd>⌃M</kbd></dt><dd>Rename, multi-rename</dd></div>
+      <div><dt><kbd>F7</kbd></dt><dd>New folder, <code>a/b/c</code> makes all three</dd></div>
+      <div><dt><kbd>F8</kbd></dt><dd>Move to Trash, remote files are deleted</dd></div>
+    </dl></div>
+    <div class="kg"><h3>Panels and tabs</h3><dl>
+      <div><dt><kbd>⌘1</kbd>–<kbd>⌘4</kbd></dt><dd>Sort by name, extension, size, date</dd></div>
+      <div><dt><kbd>⇧F2</kbd></dt><dd>Compare the two panels</dd></div>
+      <div><dt><kbd>⌃S</kbd></dt><dd>Synchronize, with a preview</dd></div>
+      <div><dt><kbd>⌘T</kbd> <kbd>⌘W</kbd></dt><dd>New tab, close tab</dd></div>
+      <div><dt><kbd>⌘L</kbd></dt><dd>Lock the tab to its folder</dd></div>
+      <div><dt><kbd>⌘⇧.</kbd></dt><dd>Show hidden files</dd></div>
+    </dl></div>
+    <div class="kg"><h3>Commands</h3><dl>
+      <div><dt><kbd>⌘K</kbd></dt><dd>Command palette</dd></div>
+      <div><dt><kbd>⌥F7</kbd></dt><dd>Find files by name and content</dd></div>
+      <div><dt><kbd>F9</kbd></dt><dd>Terminal here, or ssh to the machine</dd></div>
+      <div><dt><kbd>⇧F9</kbd></dt><dd>Command bar, runs one line in this folder</dd></div>
+      <div><dt><kbd>⌘P</kbd></dt><dd>Pause or resume a copy</dd></div>
+      <div><dt><kbd>⌘.</kbd></dt><dd>Stop what is running</dd></div>
+    </dl></div>
+  </div>
+</section>
+
+<section class="ref" id="build">
+  <h2>Build it</h2>
+  <p>There is no download yet. You build the app from source with the Xcode Command Line Tools (Swift 6.2 or later). It runs on macOS 14 and later.</p>
+<pre><code><span class="c"># once: a local signing identity, so macOS remembers folder permissions</span>
+./scripts/create-signing-identity.sh
+
+./scripts/make-app.sh
+open build/TotalishCommander.app</code></pre>
+  <p>macOS asks once for each protected folder, like Desktop or Downloads. Give the app Full Disk Access in System Settings → Privacy &amp; Security to skip those prompts.</p>
+</section>
+
+</main>
+
+<footer class="foot">
+  <p>TotalishCommander is a personal project and has no connection to Total Commander or Ghisler Software. <a href="https://github.com/Flyingdot/TotalishCommander">Source on GitHub</a>.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
