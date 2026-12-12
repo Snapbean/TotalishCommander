@@ -6,7 +6,7 @@ import Testing
 
 /// Search results fed to a panel tab, driven without a window. Folders are scratch ones under the temporary directory.
 @MainActor
-struct SearchResultsPanelTests {
+final class SearchResultsPanelTests {
     let root: URL
     let files: [URL]
 
@@ -17,6 +17,8 @@ struct SearchResultsPanelTests {
         try FileManager.default.createDirectory(at: root.appendingPathComponent("sub folder"), withIntermediateDirectories: true)
         for file in files { try Data("x".utf8).write(to: file) }
     }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
 
     /// A side whose one tab shows `root`, with the files fed to it as search results.
     func results() async throws -> (PanelSide, PanelController) {

@@ -2,12 +2,14 @@ import Foundation
 import Testing
 @testable import TotalishCore
 
-struct Sandbox {
+/// A scratch folder under the temporary directory, removed with everything in it when the sandbox goes away.
+final class Sandbox: Sendable {
     let root: URL
     init() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("tc-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
+    deinit { try? FileManager.default.removeItem(at: root) }
     func dir(_ path: String) throws -> URL {
         let url = root.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
