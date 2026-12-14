@@ -4,9 +4,9 @@
 # Repository secrets:
 #   DEVELOPER_ID_P12           base64 of the "Developer ID Application" certificate and key, as .p12
 #   DEVELOPER_ID_P12_PASSWORD  the .p12's password
-#   NOTARY_KEY_P8              base64 of an App Store Connect API key (.p8), role Developer
-#   NOTARY_KEY_ID              that key's ID
-#   NOTARY_ISSUER_ID           the App Store Connect issuer ID
+#   NOTARY_APPLE_ID            Apple ID of a member of the Snapbean developer team
+#   NOTARY_PASSWORD            an app-specific password of that Apple ID (account.apple.com)
+#   NOTARY_TEAM_ID             the developer team ID, 99D4QXMZ2X
 #   TAP_TOKEN                  fine-grained token with Contents: read and write on Snapbean/homebrew-tap
 name: Release
 
@@ -59,15 +59,13 @@ jobs:
 
       - name: Notarize
         env:
-          KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
-          KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+          TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
         run: |
-          echo "$KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
           ditto -c -k --keepParent build/TotalishCommander.app "$RUNNER_TEMP/notarize.zip"
           xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
-            --key "$RUNNER_TEMP/notary.p8" --key-id "$KEY_ID" --issuer "$ISSUER_ID" --wait
-          rm "$RUNNER_TEMP/notary.p8"
+            --apple-id "$APPLE_ID" --password "$PASSWORD" --team-id "$TEAM_ID" --wait
           xcrun stapler staple build/TotalishCommander.app
           spctl --assess --type execute --verbose build/TotalishCommander.app
           ditto -c -k --keepParent build/TotalishCommander.app "build/TotalishCommander-$VERSION.zip"
