@@ -2,6 +2,12 @@
 
 A keyboard-first, two-panel file manager for macOS, inspired by Total Commander.
 
+## Install
+
+```sh
+brew install snapbean/tap/totalishcommander
+```
+
 ## Build & run
 
 ```sh
