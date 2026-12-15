@@ -184,6 +184,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         alert.runModal()
     }
 
+    /// With Full Disk Access, System Settings can't help: then it's an ordinary error.
+    func showAccessDenied(_ folder: URL, error: Error) {
+        guard FullDiskAccess.isMissing else {
+            return showError("Cannot open \(folder.path):\n\(error.localizedDescription)")
+        }
+        FullDiskAccess.showDenied(folder)
+    }
+
     // MARK: - Window
 
     func windowDidBecomeKey(_ notification: Notification) {

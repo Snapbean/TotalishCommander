@@ -31,6 +31,7 @@ final class FakeWindow: PanelControllerDelegate {
     }
     func endActivity(_ id: UUID) { ended += 1 }
     func showError(_ message: String) { errors.append(message) }
+    func showAccessDenied(_ folder: URL, error: Error) { errors.append("denied: \(folder.path)") }
 }
 
 /// The tabs of one panel side, driven without a window. Folders are scratch ones under the temporary directory.

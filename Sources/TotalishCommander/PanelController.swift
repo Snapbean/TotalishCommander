@@ -16,6 +16,8 @@ protocol PanelControllerDelegate: AnyObject {
     func beginActivity(_ description: String) -> UUID
     func endActivity(_ id: UUID)
     func showError(_ message: String)
+    /// macOS privacy protection refused to list `folder`.
+    func showAccessDenied(_ folder: URL, error: Error)
 }
 
 /// One tab of a side of the commander: path header, file table and status line.
@@ -231,7 +233,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
                   keepSizes: keepSizes)
             return true
         } catch {
-            delegate?.showError("Cannot open \(target.path):\n\(error.localizedDescription)")
+            if PrivacyAccess.isBlockedByPrivacy(error) {
+                delegate?.showAccessDenied(target, error: error)
+            } else {
+                delegate?.showError("Cannot open \(target.path):\n\(error.localizedDescription)")
+            }
             firstListing(arrived: false)
             return false
         }

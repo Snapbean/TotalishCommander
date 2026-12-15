@@ -17,8 +17,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         wc.showWindow(nil)
         windowController = wc
         NSApp.activate()
-        DispatchQueue.main.async { wc.start() }
+        DispatchQueue.main.async {
+            guard let window = wc.window else { return wc.start() }
+            FullDiskAccess.askAtLaunch(over: window) { wc.start() }
+        }
     }
+
+    @MainActor @objc func showFullDiskAccess(_ sender: Any?) { FullDiskAccess.showStatus() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -47,6 +52,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let main = NSMenu()
 
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Full Disk Access…", action: #selector(showFullDiskAccess(_:)), keyEquivalent: "").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide TotalishCommander", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit TotalishCommander", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
