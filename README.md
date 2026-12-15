@@ -5,6 +5,7 @@ A keyboard-first, two-panel file manager for macOS, inspired by Total Commander.
 ## Install
 
 ```sh
+brew trust snapbean/tap   # Homebrew 7 loads casks from other taps only once you trust them
 brew install snapbean/tap/totalishcommander
 ```
 
