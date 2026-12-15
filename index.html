@@ -17,6 +17,7 @@
   <a class="brand" href="./"><img src="favicon.svg" alt="" width="28" height="28"> TotalishCommander</a>
   <nav>
     <a href="#keys">Keys</a>
+    <a href="#install">Install</a>
     <a href="#build">Build</a>
     <a href="https://github.com/Snapbean/TotalishCommander">Source</a>
   </nav>
@@ -204,9 +205,19 @@
   </div>
 </section>
 
+<section class="ref" id="install">
+  <h2>Install</h2>
+  <p>Install it with Homebrew. It runs on macOS 14 and later, on Apple silicon and Intel Macs.</p>
+<pre><code><span class="c"># once: Homebrew loads casks from other taps only once you trust them</span>
+brew trust snapbean/tap
+
+brew install snapbean/tap/totalishcommander</code></pre>
+  <p><code>brew upgrade</code> brings later versions.</p>
+</section>
+
 <section class="ref" id="build">
   <h2>Build it</h2>
-  <p>There is no download yet. You build the app from source with the Xcode Command Line Tools (Swift 6.2 or later). It runs on macOS 14 and later.</p>
+  <p>To build the app from source instead, you need the Xcode Command Line Tools (Swift 6.2 or later).</p>
 <pre><code><span class="c"># once: a local signing identity, so macOS remembers folder permissions</span>
 ./scripts/create-signing-identity.sh
 
