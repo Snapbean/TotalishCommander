@@ -54,6 +54,15 @@ public enum SFTP {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
         process.arguments = ["-q", "-b", "-"] + connection(to: host)
+        // An app has no LANG, and without a UTF-8 locale sftp prints "ö" in a listing as "\303\266".
+        // LANG, as Terminal sets it, rather than LC_ALL: ssh sends both to the host (SendEnv LANG LC_*
+        // in macOS's ssh_config), and LANG does not override the locale settings there.
+        // The rest of the environment stays: ssh needs SSH_AUTH_SOCK, HOME and the like.
+        var environment = ProcessInfo.processInfo.environment
+        environment["LC_ALL"] = nil
+        environment["LC_CTYPE"] = nil
+        environment["LANG"] = "en_US.UTF-8"
+        process.environment = environment
         let input = Pipe(), output = Pipe()
         // stderr goes to a file so neither pipe can fill up and block the child while we read the other.
         let errorFile = FileManager.default.temporaryDirectory.appendingPathComponent("tc-sftp-\(UUID().uuidString).err")
