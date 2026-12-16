@@ -25,7 +25,8 @@ public enum Transfers {
     public static func conflicts(in plan: Plan) throws -> [Conflict] {
         var result: [Conflict] = []
         for (source, target) in plan {
-            guard let sourceItem = try item(at: source) else { continue }
+            // A copy onto itself keeps both, see `transferItem`: nothing to ask about.
+            guard !isSelf(source, target), let sourceItem = try item(at: source) else { continue }
             try collectConflicts(sourceItem, target: target, into: &result)
         }
         return result
@@ -194,7 +195,13 @@ public enum Transfers {
         let src = source.url
         var target = target
         if src.isSameMachine(as: target) {
-            if path(src) == path(target) { throw SFTPError(message: "Source and target are the same.") }
+            if isSelf(src, target) {
+                // Pasted into its own folder: as in Finder, a copy gets a free name next to the original.
+                guard kind == .copy else { throw SFTPError(message: "Source and target are the same.") }
+                let folder = target.parentDirectory ?? target
+                let taken = Set(try liveChildren(of: folder).map(\.name))
+                target = folder.child(freeName(for: target.lastPathComponent, isDirectory: source.isDirectory, taken: taken))
+            }
             if source.isDirectory && path(target).hasPrefix(path(src) + "/") {
                 throw SFTPError(message: "Cannot copy or move a folder into itself.")
             }
@@ -490,6 +497,11 @@ public enum Transfers {
     /// Comparable path for either kind of URL.
     static func path(_ url: URL) -> String {
         url.isRemote ? url.remotePath : url.standardizedFileURL.path
+    }
+
+    /// Whether `target` is `source` itself.
+    static func isSelf(_ source: URL, _ target: URL) -> Bool {
+        source.isSameMachine(as: target) && path(source) == path(target)
     }
 
     /// Moves within one machine (and, locally, one volume) are renames: instant, nothing to copy.
