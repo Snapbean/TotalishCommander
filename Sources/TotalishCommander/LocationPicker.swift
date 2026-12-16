@@ -30,14 +30,32 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
     private let search = NSSearchField()
     private let table = NSTableView()
 
+    @discardableResult
     static func show(on window: NSWindow, title: String, placeholder: String = "Type to filter",
                      locations: [PickerLocation], results: ((String) -> [PickerLocation])? = nil,
-                     completion: @escaping (PickerLocation) -> Void) {
+                     completion: @escaping (PickerLocation) -> Void) -> LocationPicker {
         let picker = LocationPicker(title: title, placeholder: placeholder, locations: locations, results: results,
                                     completion: completion)
         current = picker
         window.beginSheet(picker.sheet)
         picker.sheet.makeFirstResponder(picker.search)
+        return picker
+    }
+
+    /// Re-runs the current query (e.g. once asynchronous locations like Tailscale peers arrive).
+    func refresh() {
+        guard Self.current === self else { return }
+        let selectedTitle = table.selectedRow >= 0 && shown.indices.contains(table.selectedRow)
+            ? shown[table.selectedRow].title : nil
+        if let results {
+            shown = results(search.stringValue)
+        }
+        table.reloadData()
+        if let title = selectedTitle, let row = shown.firstIndex(where: { $0.title == title }) {
+            table.selectRowIndexes([row], byExtendingSelection: false)
+        } else {
+            selectFirstAvailable()
+        }
     }
 
     private init(title: String, placeholder: String, locations: [PickerLocation],
@@ -155,17 +173,41 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     // MARK: - Table
 
+    private static let cellID = NSUserInterfaceItemIdentifier("loc")
+    private static let digitWidth = ("0" as NSString).size(withAttributes: [.font: Theme.smallFont]).width
+    private static let oneLineStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        return style
+    }()
+
     func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let loc = shown[row]
-        let cell = FileCellView()
+        let cell: FileCellView
+        if let reused = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? FileCellView {
+            cell = reused
+        } else {
+            cell = FileCellView()
+            cell.identifier = Self.cellID
+            let tf = NSTextField(labelWithString: "")
+            tf.lineBreakMode = .byTruncatingTail
+            tf.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(tf)
+            cell.textField = tf
+            NSLayoutConstraint.activate([
+                tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+        }
         let text = NSMutableAttributedString(
             string: (loc.available ? "● " : "○ ") + loc.title + "   ",
             attributes: [.font: Theme.font])
         // A detail too long for the row loses its middle: a path keeps both ends.
         let room = (tableColumn?.width ?? tableView.bounds.width) - 12 - ceil(text.size().width)
-        let fits = Int(room / ("0" as NSString).size(withAttributes: [.font: Theme.smallFont]).width)
+        let fits = Int(room / Self.digitWidth)
         var detail = loc.detail
         if detail.count > fits, fits > 2 {
             detail = detail.prefix((fits - 1) / 2) + "…" + detail.suffix(fits - 1 - (fits - 1) / 2)
@@ -173,20 +215,9 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
         text.append(NSAttributedString(string: detail, attributes: [.font: Theme.smallFont]))
         // Whatever still doesn't fit is cut at the end: an attributed label wraps unless its own
         // paragraph style says to truncate.
-        let oneLine = NSMutableParagraphStyle()
-        oneLine.lineBreakMode = .byTruncatingTail
-        text.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: text.length))
-        let tf = NSTextField(labelWithAttributedString: text)
-        tf.lineBreakMode = .byTruncatingTail
-        tf.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(tf)
-        cell.textField = tf
-        NSLayoutConstraint.activate([
-            tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
-            tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
-            tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        cell.isDimmed = !loc.available
+        text.addAttribute(.paragraphStyle, value: Self.oneLineStyle, range: NSRange(location: 0, length: text.length))
+        cell.textField?.attributedStringValue = text
+        cell.setStyle(dimmed: !loc.available, marked: false, force: true)
         return cell
     }
 

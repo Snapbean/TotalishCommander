@@ -185,11 +185,29 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
 
     // MARK: - Table
 
+    private static let cellID = NSUserInterfaceItemIdentifier("command")
+
     func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let command = shown[row]
-        let cell = FileCellView()
+        let cell: FileCellView
+        if let reused = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? FileCellView {
+            cell = reused
+        } else {
+            cell = FileCellView()
+            cell.identifier = Self.cellID
+            let tf = NSTextField(labelWithString: "")
+            tf.maximumNumberOfLines = 1
+            tf.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(tf)
+            cell.textField = tf
+            NSLayoutConstraint.activate([
+                tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+        }
         // Title and menu on the left, the shortcut at a right-aligned tab stop.
         let paragraph = NSMutableParagraphStyle()
         paragraph.tabStops = [NSTextTab(textAlignment: .right, location: (tableColumn?.width ?? 480) - 16)]
@@ -198,17 +216,8 @@ final class CommandPalette: NSObject, NSTableViewDataSource, NSTableViewDelegate
         text.append(NSAttributedString(string: "   " + command.menu, attributes: [.font: Theme.smallFont]))
         text.append(NSAttributedString(string: "\t" + command.shortcut, attributes: [.font: Theme.font]))
         text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
-        let tf = NSTextField(labelWithAttributedString: text)
-        tf.maximumNumberOfLines = 1
-        tf.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(tf)
-        cell.textField = tf
-        NSLayoutConstraint.activate([
-            tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
-            tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
-            tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        cell.isDimmed = !command.enabled
+        cell.textField?.attributedStringValue = text
+        cell.setStyle(dimmed: !command.enabled, marked: false, force: true)
         return cell
     }
 

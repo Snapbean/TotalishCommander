@@ -1,4 +1,5 @@
 import AppKit
+import os
 import TotalishCore
 
 final class MainWindowController: NSWindowController, NSWindowDelegate, PanelControllerDelegate {
@@ -34,9 +35,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// The find window (⌥F7), with the running search and the last results.
     let finder = FindFiles()
     /// Visited folders, ranked for Go to Folder. Kept in a plain-text file the user may edit,
-    /// so it is re-read before every use and written back after every change.
+    /// so it is re-read when its file stamp changes and written back asynchronously after changes.
     private var history = VisitHistory()
     private let historyFile: URL
+    private var historyFileStamp: (mtime: Date?, size: Int64)?
+    private var historyLoaded = false
+    private var pendingHistoryWrites = 0
+    private let historySaveQueue = DispatchQueue(label: "dev.totalish.commander.history", qos: .utility)
+    private let historyAlive = OSAllocatedUnfairLock(initialState: true)
     /// The favorites (⌘D), in a plain-text file next to the visited folders.
     let favoritesFile: URL
 
@@ -85,6 +91,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        historyAlive.withLock { $0 = false }
+    }
 
     private func buildLayout(in window: NSWindow) {
         let split = NSStackView(views: [leftSide.view, rightSide.view])
@@ -151,8 +161,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     func panelDidChangeDirectory(_ panel: PanelController) {
         // Only local folders are restored at launch; remote machines may be offline by then.
         saveTabs()
-        leftSide.refresh() // the tab is named after its folder
-        rightSide.refresh()
+        side(of: panel).refresh() // the tab is named after its folder
         let dir = panel.directory
         // The inside of an archive is neither a visited folder nor restored, and neither are search results.
         guard !dir.isArchive, !dir.isSearch else { return }
@@ -195,9 +204,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     // MARK: - Window
 
     func windowDidBecomeKey(_ notification: Notification) {
-        // Pick up changes made by other apps while we were in the background (local folders only: cheap).
+        // Pick up changes made by other apps while we were in the background without blocking the UI.
         guard started, activities.isEmpty else { return }
-        for panel in [left, right] where !panel.directory.isRemote { panel.reload(keepSizes: true) }
+        for panel in [left, right] where !panel.directory.isRemote { panel.reloadInBackground(keepSizes: true) }
     }
 
     // MARK: - Go to (⌥F1 / ⌥F2 / ⌘⇧G)
@@ -211,12 +220,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private func chooseLocation(for panel: PanelController) {
         guard let window else { return }
         let side = panel === left ? "Left" : "Right"
-        let places = locations() // asks Tailscale, so only once per picker
+        var places = localLocations()
+        var existsCache: [String: Bool] = [:]
         loadHistory()
-        let rows = { [weak self] (query: String) in self?.goToRows(for: query, in: panel, places: places) ?? [] }
-        LocationPicker.show(on: window, title: "\(side) panel: go to",
-                            placeholder: "Filter, or type a path or host:/path",
-                            locations: rows(""), results: rows) { [weak self] choice in
+        let rows = { [weak self] (query: String) in
+            self?.goToRows(for: query, in: panel, places: places, existsCache: &existsCache) ?? []
+        }
+        let picker = LocationPicker.show(on: window, title: "\(side) panel: go to",
+                                         placeholder: "Filter, or type a path or host:/path",
+                                         locations: rows(""), results: rows) { [weak self] choice in
             guard let self, let target = choice.target else { return }
             window.makeFirstResponder(panel.table)
             switch target {
@@ -244,9 +256,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
                 }
             }
         }
+        // Query Tailscale off the main thread so spawning the CLI never delays opening the sheet.
+        Task { [weak picker] in
+            let peers = await Task.detached { Self.tailscaleLocations() }.value
+            guard let picker else { return }
+            places.append(contentsOf: peers)
+            picker.refresh()
+        }
     }
 
-    private func locations() -> [PickerLocation] {
+    private func localLocations() -> [PickerLocation] {
         let fm = FileManager.default
         var result = [PickerLocation(title: "This Mac", detail: Host.current().localizedName ?? "home folder",
                                      available: true, target: .local(fm.homeDirectoryForCurrentUser))]
@@ -255,16 +274,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             let name = (try? volume.resourceValues(forKeys: [.volumeNameKey]).volumeName) ?? volume.lastPathComponent
             result.append(PickerLocation(title: name, detail: volume.path, available: true, target: .local(volume)))
         }
+        return result
+    }
+
+    private nonisolated static func tailscaleLocations() -> [PickerLocation] {
         do {
-            for peer in try Tailscale.peers() {
-                result.append(PickerLocation(title: peer.host, detail: "\(peer.os) · Tailscale\(peer.online ? "" : " · offline")",
-                                             available: peer.online, target: .remote(host: peer.host)))
+            return try Tailscale.peers().map { peer in
+                PickerLocation(title: peer.host, detail: "\(peer.os) · Tailscale\(peer.online ? "" : " · offline")",
+                               available: peer.online, target: .remote(host: peer.host))
             }
         } catch {
-            result.append(PickerLocation(title: "Tailscale unavailable", detail: error.localizedDescription,
-                                         available: false, target: nil))
+            return [PickerLocation(title: "Tailscale unavailable", detail: error.localizedDescription,
+                                   available: false, target: nil)]
         }
-        return result
     }
 
     // MARK: - Commands
@@ -445,14 +467,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         UserDefaults.standard.set(show, forKey: Keys.hidden)
         for panel in leftSide.tabs + rightSide.tabs {
             panel.showHidden = show
-            panel.reload()
+            if panel.isListed { panel.reload() }
         }
     }
 
     /// Rows for the go-to picker: the places matching the query, then the visited folders matching it
     /// (zoxide-style, best first), and the typed path itself, which leads when it is clearly a path or exists.
     /// A typed local path that doesn't exist gets no row.
-    private func goToRows(for query: String, in panel: PanelController, places: [PickerLocation]) -> [PickerLocation] {
+    private func goToRows(for query: String, in panel: PanelController, places: [PickerLocation],
+                          existsCache: inout [String: Bool]) -> [PickerLocation] {
         let fm = FileManager.default
         let input = query.trimmingCharacters(in: .whitespaces)
         let current = panel.directory.displayPath
@@ -464,7 +487,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let placeCount = rows.count
         for path in history.matches(input) where path != current && rows.count < placeCount + 50 {
             let url = Location.parse(path, relativeTo: panel.directory)
-            guard url.isRemote || fm.fileExists(atPath: url.path) else { stale.append(path); continue }
+            let ok: Bool
+            if url.isRemote {
+                ok = true
+            } else if let cached = existsCache[url.path] {
+                ok = cached
+            } else {
+                let present = fm.fileExists(atPath: url.path)
+                existsCache[url.path] = present
+                ok = present
+            }
+            guard ok else { stale.append(path); continue }
             rows.append(PickerLocation(title: url.lastPathComponent,
                                        detail: url.isRemote ? path : (path as NSString).abbreviatingWithTildeInPath,
                                        available: true, target: .path(path)))
@@ -485,15 +518,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         return isExplicit || exists ? [typed] + rows : rows + [typed]
     }
 
-    private func loadHistory() {
-        history = VisitHistory(text: (try? String(contentsOf: historyFile, encoding: .utf8)) ?? "")
+    private func currentHistoryStamp() -> (mtime: Date?, size: Int64)? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: historyFile.path) else { return nil }
+        return (attrs[.modificationDate] as? Date, (attrs[.size] as? NSNumber)?.int64Value ?? 0)
     }
 
-    private func saveHistory() {
+    private func loadHistory() {
+        guard pendingHistoryWrites == 0 else { return }
+        let stamp = currentHistoryStamp()
+        if historyLoaded, historyFileStamp?.mtime == stamp?.mtime, historyFileStamp?.size == stamp?.size { return }
+        history = VisitHistory(text: (try? String(contentsOf: historyFile, encoding: .utf8)) ?? "")
+        historyFileStamp = stamp
+        historyLoaded = true
+    }
+
+    private func saveHistory(sync: Bool = false) {
+        let text = history.text
+        let file = historyFile
+        let alive = historyAlive
+        if sync {
+            historySaveQueue.sync {
+                Self.writeHistory(text, to: file, alive: alive)
+            }
+            historyFileStamp = currentHistoryStamp()
+            return
+        }
+        pendingHistoryWrites += 1
+        historySaveQueue.async { [weak self] in
+            Self.writeHistory(text, to: file, alive: alive)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pendingHistoryWrites -= 1
+                if self.pendingHistoryWrites == 0 {
+                    self.historyFileStamp = self.currentHistoryStamp()
+                }
+            }
+        }
+    }
+
+    private nonisolated static func writeHistory(_ text: String, to file: URL, alive: OSAllocatedUnfairLock<Bool>) {
+        guard alive.withLock({ $0 }) else { return }
         do {
-            try FileManager.default.createDirectory(at: historyFile.deletingLastPathComponent(),
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            try history.text.write(to: historyFile, atomically: true, encoding: .utf8)
+            try text.write(to: file, atomically: true, encoding: .utf8)
         } catch {
             NSLog("Cannot save visited folders: \(error.localizedDescription)")
         }
@@ -501,7 +569,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     @objc func editVisitedFolders(_ sender: Any?) {
         loadHistory()
-        saveHistory() // make sure the file exists
+        saveHistory(sync: true) // make sure the file exists before opening it
         openInEditor(historyFile)
     }
 
@@ -733,13 +801,13 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(toggleQuickLook(_:)):
             return canToggleQuickLook
         case #selector(copyFiles(_:)):
-            return applies(.copy) && !active.selectedSources.isEmpty
+            return applies(.copy) && active.hasSelectedSources
         case #selector(moveFiles(_:)):
-            return applies(.move) && !active.selectedSources.isEmpty
+            return applies(.move) && active.hasSelectedSources
         case #selector(deleteFiles(_:)):
             // There is no Trash over SFTP, also not for the results of a search on a remote machine.
             menuItem.title = active.directory.diskFolder.isRemote ? "Delete Permanently…" : "Move to Trash…"
-            return applies(.delete) && !active.selectedSources.isEmpty
+            return applies(.delete) && active.hasSelectedSources
         case #selector(editFile(_:)):
             return applies(.edit) && active.cursorItem.map { !$0.isDirectory } ?? false
         case #selector(renameFile(_:)):
@@ -754,7 +822,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(chooseTerminalApp(_:)):
             return validateTerminalApp(menuItem)
         case #selector(multiRename(_:)):
-            return applies(.multiRename) && !isMultiRenaming && !active.selectedSources.isEmpty
+            return applies(.multiRename) && !isMultiRenaming && active.hasSelectedSources
         case #selector(undoMultiRename(_:)):
             return !isMultiRenaming && lastMultiRename != nil
         case #selector(pauseOrResumeTransfer(_:)):
@@ -781,7 +849,7 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(showFavorites(_:)), #selector(addFavorite(_:)), #selector(removeFavorite(_:)):
             return validateFavorites(menuItem)
         case #selector(packFiles(_:)):
-            return applies(.pack) && !active.selectedSources.isEmpty
+            return applies(.pack) && active.hasSelectedSources
         case #selector(newTab(_:)), #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)),
              #selector(toggleTabLock(_:)):
             if menuItem.action == #selector(toggleTabLock(_:)) {

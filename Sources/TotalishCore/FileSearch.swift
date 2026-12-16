@@ -170,12 +170,16 @@ public struct FileSearch: Sendable {
             items = SFTPListing.parse(out, in: root, listed: folders).filter { wanted.contains($0.url) }
         } else {
             items = found.compactMap { url in
-                guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
-                return FileItem(url: url, name: url.lastPathComponent,
-                                isDirectory: attributes[.type] as? FileAttributeType == .typeDirectory,
-                                isHidden: url.lastPathComponent.hasPrefix("."),
-                                size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
-                                modified: attributes[.modificationDate] as? Date)
+                var st = stat()
+                guard lstat(url.path, &st) == 0 else { return nil }
+                let name = url.lastPathComponent
+                let modified = Date(timeIntervalSince1970:
+                    TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000.0)
+                return FileItem(url: url, name: name,
+                                isDirectory: (st.st_mode & S_IFMT) == S_IFDIR,
+                                isHidden: name.hasPrefix("."),
+                                size: Int64(st.st_size),
+                                modified: modified)
             }
         }
         // Cut by bytes, as the file system reads a path: a "/" and a combining mark that starts the name
@@ -203,16 +207,21 @@ struct SearchOutput {
     mutating func take(_ chunk: Data) -> [String] {
         rest.append(chunk)
         var paths: [String] = []
-        while let end = rest.firstIndex(of: 0) {
-            let record = Data(rest[rest.startIndex..<end])
-            rest.removeSubrange(rest.startIndex...end)
-            guard record.starts(with: "./".utf8), let path = String(data: record.dropFirst(2), encoding: .utf8),
+        var cursor = rest.startIndex
+        while let end = rest[cursor...].firstIndex(of: 0) {
+            let record = rest[cursor..<end]
+            cursor = rest.index(after: end)
+            guard record.starts(with: "./".utf8),
+                  let path = String(bytes: record.dropFirst(2), encoding: .utf8),
                   !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { continue }
             // By byte, as the file system reads the path: a "/" and a combining mark after it are one
             // Character, yet the "/" still separates, and what follows it may be "..".
             let parts = record.dropFirst(2).split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
             guard !parts.contains(where: { $0.isEmpty || $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8) }) else { continue }
             paths.append(path)
+        }
+        if cursor != rest.startIndex {
+            rest.removeSubrange(rest.startIndex..<cursor)
         }
         return paths
     }

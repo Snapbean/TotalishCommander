@@ -21,13 +21,17 @@ public enum Archive {
     /// back to the folder the archive is in), then directories, then files.
     public static func list(_ directory: URL, showHidden: Bool, sort: FileSortOrder = .default) throws -> [FileItem] {
         let file = directory.archiveFile, inner = directory.archivePath
-        let entries = try index(of: file)
-        guard inner.isEmpty || entries[inner]?.isDirectory == true else {
+        let idx = try archiveIndex(of: file)
+        guard inner.isEmpty || idx.entries[inner]?.isDirectory == true else {
             throw SFTPError(message: "\(file.lastPathComponent) has no folder \(inner).")
         }
-        let items = entries.values.filter { ($0.path as NSString).deletingLastPathComponent == inner }
-            .map { item($0, in: file) }
-            .filter { showHidden || !$0.isHidden }
+        let children = idx.byFolder[inner] ?? []
+        var items: [FileItem] = []
+        items.reserveCapacity(children.count)
+        for entry in children {
+            let fileItem = item(entry, in: file)
+            if showHidden || !fileItem.isHidden { items.append(fileItem) }
+        }
         return [FileItem(url: directory.parentDirectory!, name: "..", isDirectory: true, isHidden: false,
                          size: 0, modified: nil, isParentLink: true)] + sort.sorted(items)
     }
@@ -35,40 +39,55 @@ public enum Archive {
     /// Everything below `root`, a folder inside an archive.
     static func listTree(_ root: URL) throws -> [FileItem] {
         let file = root.archiveFile, prefix = root.archivePath.isEmpty ? "" : root.archivePath + "/"
-        return try index(of: file).values.filter { $0.path.hasPrefix(prefix) }.map { item($0, in: file) }
+        return try archiveIndex(of: file).entries.values.filter { $0.path.hasPrefix(prefix) }.map { item($0, in: file) }
     }
 
     static func item(at url: URL) throws -> FileItem? {
-        try index(of: url.archiveFile)[url.archivePath].map { item($0, in: url.archiveFile) }
+        try archiveIndex(of: url.archiveFile).entries[url.archivePath].map { item($0, in: url.archiveFile) }
     }
 
     private static func item(_ entry: ArchiveEntry, in file: URL) -> FileItem {
-        let name = (entry.path as NSString).lastPathComponent
+        let name = ArchiveListing.lastComponent(entry.path)
         return FileItem(url: .archive(file, path: entry.path), name: name, isDirectory: entry.isDirectory,
                         isHidden: name.hasPrefix("."), size: entry.size, modified: entry.modified,
                         isSymlink: entry.isSymlink, isDateOnly: entry.isDateOnly)
     }
 
+    private struct ArchiveIndex: Sendable {
+        let entries: [String: ArchiveEntry]
+        /// Direct children keyed by parent folder path ("" for top-level entries).
+        let byFolder: [String: [ArchiveEntry]]
+    }
+
     /// The indexes read last, by archive path, each with the size and date its file had: moving around
     /// in an archive must not read it again, a changed archive must be.
-    private static let cache = OSAllocatedUnfairLock(initialState: [String: (stamp: String, entries: [String: ArchiveEntry])]())
+    private static let cache = OSAllocatedUnfairLock(initialState: [String: (stamp: String, index: ArchiveIndex)]())
 
     /// The entries of an archive by their path inside it.
     static func index(of file: URL) throws -> [String: ArchiveEntry] {
+        try archiveIndex(of: file).entries
+    }
+
+    private static func archiveIndex(of file: URL) throws -> ArchiveIndex {
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
         let stamp = "\(attributes[.size] ?? 0) \(attributes[.modificationDate] ?? 0)"
-        if let cached = cache.withLock({ $0[file.path] }), cached.stamp == stamp { return cached.entries }
-        var listing = ""
+        if let cached = cache.withLock({ $0[file.path] }), cached.stamp == stamp { return cached.index }
+        var parser = ArchiveListing.Parser()
         // Owner and group as numbers: their names come from the archive and could imitate the columns after them.
         try tar(["-tvf", file.path, "--numeric-owner"]) { line, complete in
-            if complete { listing += line + "\n" }
+            if complete { parser.addLine(line[...]) }
         }
-        let entries = ArchiveListing.parse(listing)
+        let entries = parser.entries
+        var byFolder: [String: [ArchiveEntry]] = [:]
+        for entry in entries.values {
+            byFolder[ArchiveListing.parentPath(entry.path), default: []].append(entry)
+        }
+        let idx = ArchiveIndex(entries: entries, byFolder: byFolder)
         cache.withLock {
             if $0.count >= 4 { $0.removeAll() } // two panels: a handful is plenty
-            $0[file.path] = (stamp, entries)
+            $0[file.path] = (stamp, idx)
         }
-        return entries
+        return idx
     }
 
     // MARK: - Unpacking
@@ -316,9 +335,13 @@ public enum Archive {
         }
         while case let chunk = output.fileHandleForReading.availableData, !chunk.isEmpty {
             pending.append(chunk)
-            while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
-                handle(pending[pending.startIndex..<newline], true)
-                pending.removeSubrange(pending.startIndex...newline)
+            var cursor = pending.startIndex
+            while let newline = pending[cursor...].firstIndex(of: UInt8(ascii: "\n")) {
+                handle(pending[cursor..<newline], true)
+                cursor = pending.index(after: newline)
+            }
+            if cursor != pending.startIndex {
+                pending.removeSubrange(pending.startIndex..<cursor)
             }
             if !pending.isEmpty { handle(pending, false) }
         }
@@ -353,33 +376,82 @@ struct ArchiveEntry: Equatable, Sendable {
 /// Parses `tar -tv --numeric-owner` output (bsdtar, for any archive format), which looks like `ls -ln`:
 /// `-rw-r--r--  0 501    20        123 Dec  6 10:00 docs/my file.txt`
 enum ArchiveListing {
-    /// The entries by path, with an entry for every folder on the way: archives often don't list their folders.
-    static func parse(_ output: String, now: Date = Date()) -> [String: ArchiveEntry] {
-        var entries: [String: ArchiveEntry] = [:]
-        for line in output.split(separator: "\n") {
-            guard var entry = parseLine(String(line), now: now) else { continue }
+    /// Stateful streaming parser used both by `parse(_:now:)` and directly from `Archive.tar`.
+    struct Parser {
+        private(set) var entries: [String: ArchiveEntry] = [:]
+        private var dates: SFTPListing.DateParser
+
+        init(now: Date = Date()) {
+            dates = SFTPListing.DateParser(now: now)
+        }
+
+        mutating func addLine(_ line: Substring) {
+            guard var entry = ArchiveListing.parseLine(line, dates: &dates) else { return }
             entry.isRepeated = entries[entry.path] != nil
             entries[entry.path] = entry
-            var folder = (entry.path as NSString).deletingLastPathComponent
+            var folder = ArchiveListing.parentPath(entry.path)
             while !folder.isEmpty, entries[folder] == nil {
                 entries[folder] = ArchiveEntry(path: folder, member: folder, isDirectory: true, size: 0, modified: nil)
-                folder = (folder as NSString).deletingLastPathComponent
+                folder = ArchiveListing.parentPath(folder)
             }
         }
-        return entries
+    }
+
+    /// The entries by path, with an entry for every folder on the way: archives often don't list their folders.
+    static func parse(_ output: String, now: Date = Date()) -> [String: ArchiveEntry] {
+        var parser = Parser(now: now)
+        for line in output.split(separator: "\n") {
+            parser.addLine(line)
+        }
+        return parser.entries
     }
 
     static func parseLine(_ line: String, now: Date) -> ArchiveEntry? {
+        var dates = SFTPListing.DateParser(now: now)
+        return parseLine(line[...], dates: &dates)
+    }
+
+    private static func parseLine(_ line: Substring, dates: inout SFTPListing.DateParser) -> ArchiveEntry? {
         // Files, folders, symlinks and hard links only: no devices, pipes or sockets. Every column up to
         // the name has a fixed form, so nothing in the name can pass for one of them.
-        guard let m = line.firstMatch(
-            of: /^([\-dlh])\S*\s+\d+\s+\d+\s+\d+\s+(\d+)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}:\d{2}|\d{4}) (.+)$/
-        ) else { return nil }
-        var name = String(m.6)
-        let isLink = m.1 == "l"
+        let utf8 = line.utf8
+        var i = utf8.startIndex
+        let end = utf8.endIndex
+        guard i < end else { return nil }
+
+        let typeByte = utf8[i]
+        // '-' (0x2D), 'd' (0x64), 'l' (0x6C), 'h' (0x68)
+        guard typeByte == 0x2D || typeByte == 0x64 || typeByte == 0x6C || typeByte == 0x68 else { return nil }
+        guard SFTPListing.skipToken(&i, end, utf8), SFTPListing.skipSpaces(&i, end, utf8),
+              SFTPListing.skipDigits(&i, end, utf8), SFTPListing.skipSpaces(&i, end, utf8), // links
+              SFTPListing.skipDigits(&i, end, utf8), SFTPListing.skipSpaces(&i, end, utf8), // uid
+              SFTPListing.skipDigits(&i, end, utf8), SFTPListing.skipSpaces(&i, end, utf8)  // gid
+        else { return nil }
+
+        guard let size = SFTPListing.parseInt64(&i, end, utf8), SFTPListing.skipSpaces(&i, end, utf8) else { return nil }
+
+        let monthStart = i
+        guard SFTPListing.skipToken(&i, end, utf8), utf8.distance(from: monthStart, to: i) == 3,
+              let month = SFTPListing.monthNumber(utf8, from: monthStart),
+              SFTPListing.skipSpaces(&i, end, utf8) else { return nil }
+
+        let dayStart = i
+        guard let day = SFTPListing.parseSmallInt(&i, end, utf8, maxDigits: 2), i != dayStart,
+              SFTPListing.skipSpaces(&i, end, utf8) else { return nil }
+
+        let timeStart = i
+        guard SFTPListing.skipToken(&i, end, utf8),
+              let parsedTime = SFTPListing.parseTimeOrYear(utf8, from: timeStart, to: i) else { return nil }
+
+        guard i < end, utf8[i] == 0x20 else { return nil }
+        i = utf8.index(after: i)
+        guard i < end else { return nil }
+
+        var name = String(line[i...])
+        let isLink = typeByte == 0x6C // 'l'
         var linkTarget: String?
         if isLink, let arrow = name.range(of: " -> ") { name = String(name[..<arrow.lowerBound]) }
-        if m.1 == "h", let link = name.range(of: " link to ") {
+        if typeByte == 0x68, let link = name.range(of: " link to ") {
             linkTarget = unescape(String(name[link.upperBound...]))
             name = String(name[..<link.lowerBound])
         }
@@ -388,22 +460,28 @@ enum ArchiveListing {
         // two lines in a listing, and it is of no use but to deceive.
         guard let path = normalized(name),
               !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
-        let isDateOnly = !m.5.contains(":")
-        var modified = SFTPListing.date(month: String(m.3), day: String(m.4), timeOrYear: String(m.5), now: now)
-        // tar leaves the year out within half a year of now, before or after it, where `ls` (and so
-        // `SFTPListing`) only looks back: a date that would be older than that lies ahead.
-        if !isDateOnly, let date = modified, date < now.addingTimeInterval(-365 * 86_400 / 2) {
-            modified = Calendar.current.date(byAdding: .year, value: 1, to: date)
-        }
+        let modified = dates.date(month: month, day: day, timeOrYear: parsedTime, allowFutureHalfYear: true)
         return ArchiveEntry(
             path: path,
             member: name.hasSuffix("/") ? String(name.dropLast()) : name,
-            isDirectory: m.1 == "d",
-            size: Int64(m.2) ?? 0,
+            isDirectory: typeByte == 0x64,
+            size: size,
             modified: modified,
             isSymlink: isLink,
-            isDateOnly: isDateOnly,
+            isDateOnly: parsedTime.isYear,
             linkTarget: linkTarget)
+    }
+
+    @inline(__always)
+    static func parentPath(_ path: String) -> String {
+        guard let slash = path.utf8.lastIndex(of: 0x2F) else { return "" }
+        return String(path[..<slash])
+    }
+
+    @inline(__always)
+    static func lastComponent(_ path: String) -> String {
+        guard let slash = path.utf8.lastIndex(of: 0x2F) else { return path }
+        return String(path[path.utf8.index(after: slash)...])
     }
 
     /// The path a member name stands for: no "./", no leading or trailing slash. Nil for the archive's
