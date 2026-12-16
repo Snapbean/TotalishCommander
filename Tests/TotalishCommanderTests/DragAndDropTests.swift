@@ -85,6 +85,41 @@ import Testing
         #expect(urls?.map(\.path) == local.map(\.path))
     }
 
+    @Test func commandCCopiesTheFilesF5WouldCopyWhenTheyAreOnThisMac() throws {
+        let panel = controller.left
+        let copy = NSMenuItem(title: "Copy", action: #selector(FileTableView.copy(_:)), keyEquivalent: "c")
+        panel.table.selectRowIndexes([try row("two.txt", in: panel)], byExtendingSelection: false)
+        #expect(panel.pasteboardSources.map(\.lastPathComponent) == ["two.txt"])
+        #expect(panel.table.validateUserInterfaceItem(copy))
+
+        #expect(panel.mark(NamePattern("t*.txt"), true))
+        #expect(panel.pasteboardSources.map(\.lastPathComponent) == ["three.txt", "two.txt"])
+
+        panel.clearMarks()
+        panel.table.selectRowIndexes([0], byExtendingSelection: false) // ".."
+        #expect(panel.pasteboardSources.isEmpty)
+        #expect(!panel.table.validateUserInterfaceItem(copy))
+    }
+
+    @Test func commandVPastesTheFilesOnThisMacFromThePasteboard() throws {
+        let pasteboard = NSPasteboard(name: .init("tc-paste-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let panel = controller.right
+        #expect(panel.pastedSources(from: pasteboard).isEmpty)
+
+        // What Finder's ⌘C leaves: file URLs.
+        let outside = root.appendingPathComponent("from finder.txt")
+        try Data("x".utf8).write(to: outside)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([outside as NSURL])
+        #expect(panel.pastedSources(from: pasteboard).map(\.path) == [outside.path])
+
+        // What a panel's ⌘C leaves; a file on a remote machine is none to paste.
+        PanelController.write([source.appendingPathComponent("one.txt"), .remote(host: "workserver", path: "/home/mira/notes.txt")],
+                              to: pasteboard)
+        #expect(panel.pastedSources(from: pasteboard).map(\.lastPathComponent) == ["one.txt"])
+    }
+
     // MARK: - Dropping
 
     @Test func aDropGoesIntoTheFolderRowItIsOnOrElseIntoThePanelsFolder() throws {

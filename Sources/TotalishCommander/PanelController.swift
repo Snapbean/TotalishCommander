@@ -620,6 +620,15 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     func tableGoUp(_ table: FileTableView) { goUp() }
     func tableMarkAll(_ table: FileTableView) { markAll() }
     func tableDelete(_ table: FileTableView) { delegate?.panelRequestsDelete(self) }
+    func tableCopy(_ table: FileTableView) { Self.write(pasteboardSources, to: .general) }
+    func tableCanCopy(_ table: FileTableView) -> Bool { !pasteboardSources.isEmpty }
+    func tableCanPaste(_ table: FileTableView) -> Bool { !pastedSources(from: .general).isEmpty }
+
+    func tablePaste(_ table: FileTableView) {
+        let sources = pastedSources(from: .general)
+        guard !sources.isEmpty else { return NSSound.beep() }
+        delegate?.panel(self, dropped: sources, from: nil, into: directory, move: false)
+    }
 
     func tableOpenCurrent(_ table: FileTableView) {
         if let item = cursorItem { open(item) }

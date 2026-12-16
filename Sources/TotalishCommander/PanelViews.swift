@@ -9,6 +9,10 @@ protocol FileTableViewDelegate: AnyObject {
     func tableSwitchPanel(_ table: FileTableView)
     func tableMarkAll(_ table: FileTableView)
     func tableDelete(_ table: FileTableView)
+    func tableCopy(_ table: FileTableView)
+    func tableCanCopy(_ table: FileTableView) -> Bool
+    func tablePaste(_ table: FileTableView)
+    func tableCanPaste(_ table: FileTableView) -> Bool
 }
 
 /// Table with Total Commander keyboard semantics. Keys not handled here fall through to NSTableView
@@ -47,9 +51,21 @@ final class FileTableView: NSTableView {
         commandDelegate?.tableMarkAll(self)
     }
 
+    /// ⌘C puts the files on the pasteboard, for Finder to paste.
+    @objc func copy(_ sender: Any?) {
+        commandDelegate?.tableCopy(self)
+    }
+
+    /// ⌘V copies the files on the pasteboard, from Finder or a panel, into the folder the panel shows.
+    @objc func paste(_ sender: Any?) {
+        commandDelegate?.tablePaste(self)
+    }
+
     /// NSTableView disables Select All for a single-selection table; here it marks all files.
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        item.action == #selector(selectAll(_:)) || super.validateUserInterfaceItem(item)
+        if item.action == #selector(copy(_:)) { return commandDelegate?.tableCanCopy(self) ?? false }
+        if item.action == #selector(paste(_:)) { return commandDelegate?.tableCanPaste(self) ?? false }
+        return item.action == #selector(selectAll(_:)) || super.validateUserInterfaceItem(item)
     }
 
     var visibleRowCount: Int {
