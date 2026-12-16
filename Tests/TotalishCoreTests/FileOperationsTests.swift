@@ -39,6 +39,19 @@ final class Sandbox: Sendable {
     #expect(withHidden.contains(".hidden"))
 }
 
+/// Like the OneDrive link macOS puts in the home folder: a link to a folder is listed with the folders,
+/// a link to a file (or to nothing) with the files.
+@Test func aSymlinkToAFolderIsListedAsAFolder() throws {
+    let s = try Sandbox()
+    let fm = FileManager.default
+    try fm.createSymbolicLink(at: s.root.appendingPathComponent("to folder"), withDestinationURL: try s.dir("real"))
+    try fm.createSymbolicLink(at: s.root.appendingPathComponent("to file"), withDestinationURL: try s.file("f.txt"))
+    try fm.createSymbolicLink(atPath: s.root.appendingPathComponent("dangling").path, withDestinationPath: "gone")
+    let items = try DirectoryLister.list(s.root, showHidden: false)
+    #expect(items.map(\.name) == ["..", "real", "to folder", "dangling", "f.txt", "to file"])
+    #expect(items.filter(\.isDirectory).map(\.name) == ["..", "real", "to folder"])
+}
+
 @Test func splitsExtension() {
     let f = FileItem(url: URL(fileURLWithPath: "/x/archive.tar.gz"), name: "archive.tar.gz", isDirectory: false, isHidden: false, size: 0, modified: nil)
     #expect(f.baseName == "archive.tar" && f.fileExtension == "gz")
