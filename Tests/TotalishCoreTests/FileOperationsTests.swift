@@ -91,13 +91,20 @@ final class Sandbox: Sendable {
     #expect(s.read("right/a.txt") == "new" && s.read("right/sub/x.txt") == "newx")
 }
 
-@Test func refusesCopyOntoItselfOrIntoItself() throws {
+@Test func aCopyOntoItselfKeepsBothAndAMoveOntoItselfOrACopyIntoItselfIsRefused() throws {
     let s = try Sandbox()
-    let a = try s.file("a.txt")
-    let d = try s.dir("d")
-    #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [a], destination: s.root), policy: .overwrite).count == 1)
+    let a = try s.file("a.txt", "a")
+    let d = try s.dir("d"); try s.file("d/x.txt", "x")
+    // As when pasting into the folder the files came from: no conflict to ask about, the copies get free names.
+    let plan = try Transfers.plan(sources: [a, d], destination: s.root)
+    #expect(try Transfers.conflicts(in: plan).isEmpty)
+    #expect(Transfers.transfer(.copy, plan: plan, policy: .skip).isEmpty)
+    #expect(s.read("a.txt") == "a" && s.read("a (2).txt") == "a")
+    #expect(s.read("d/x.txt") == "x" && s.read("d (2)/x.txt") == "x")
+
+    #expect(Transfers.transfer(.move, plan: try Transfers.plan(sources: [a], destination: s.root), policy: .overwrite).count == 1)
     #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [d], destination: d), policy: .overwrite).count == 1)
-    #expect(s.exists("a.txt"))
+    #expect(s.exists("a.txt") && !s.exists("a (3).txt"))
 }
 
 @Test func moveMergesDirectoriesAndRemovesEmptySource() throws {
