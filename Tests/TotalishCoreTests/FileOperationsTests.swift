@@ -50,6 +50,12 @@ final class Sandbox: Sendable {
     let items = try DirectoryLister.list(s.root, showHidden: false)
     #expect(items.map(\.name) == ["..", "real", "to folder", "dangling", "f.txt", "to file"])
     #expect(items.filter(\.isDirectory).map(\.name) == ["..", "real", "to folder"])
+
+    // Through the link, the entries are named under the link: that is the folder the panel shows.
+    try s.file("real/inside.txt")
+    let link = s.root.appendingPathComponent("to folder")
+    let inside = try DirectoryLister.list(link, showHidden: false)
+    #expect(inside.map(\.url.path) == [s.root.path, link.appendingPathComponent("inside.txt").path])
 }
 
 @Test func splitsExtension() {

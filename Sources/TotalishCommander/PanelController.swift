@@ -466,7 +466,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             if item.isDirectory { navigate(to: item.url) } else { delegate?.panelRequestsOpenRemoteFile(self, item) }
         } else if item.url.isRemote {
             openRemote(item)
-        } else if item.isDirectory && !NSWorkspace.shared.isFilePackage(atPath: item.url.path) {
+        } else if item.isDirectory && !NSWorkspace.shared.isFilePackage(atPath: item.url.resolvingSymlinksInPath().path) {
             navigate(to: item.url)
         } else if !item.isDirectory && Archive.isArchive(item.name) {
             navigate(to: .archive(item.url.standardizedFileURL))

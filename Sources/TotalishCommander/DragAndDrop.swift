@@ -39,7 +39,8 @@ extension PanelController {
     /// folder the panel shows, for which the whole list is the target (row -1).
     func dropTarget(row: Int, on: Bool) -> (row: Int, destination: URL) {
         if on, items.indices.contains(row), items[row].isDirectory, !items[row].isParentLink,
-           items[row].url.needsLocalCopy || !NSWorkspace.shared.isFilePackage(atPath: items[row].url.path) {
+           items[row].url.needsLocalCopy
+            || !NSWorkspace.shared.isFilePackage(atPath: items[row].url.resolvingSymlinksInPath().path) {
             return (row, items[row].url)
         }
         return (-1, directory)

@@ -4,9 +4,10 @@ import TotalishCore
 // MARK: - Folder sizes (Space on a folder, ⌥⇧Return for all of them)
 
 extension MainWindowController {
-    /// The active panel's folders, without ".." and without what the quick filter hides.
+    /// The active panel's folders, without ".." and without what the quick filter hides. Without links to
+    /// folders too: one may lead to a whole disk. Space measures one on its own.
     var visibleFolders: [URL] {
-        active.items.filter { $0.isDirectory && !$0.isParentLink }.map(\.url)
+        active.items.filter { $0.isDirectory && !$0.isParentLink && !$0.isSymlink }.map(\.url)
     }
 
     /// ⌥⇧Return: calculate the size of every folder shown in the active panel.

@@ -9,7 +9,8 @@ public struct FileItem: Equatable, Sendable {
     public let modified: Date?
     /// The synthetic ".." entry pointing to the parent directory.
     public let isParentLink: Bool
-    /// Remote symlinks: SFTP listings don't say whether the target is a directory.
+    /// Remote symlinks: SFTP listings don't say whether the target is a directory. A local symlink to a
+    /// folder is listed as a directory.
     public let isSymlink: Bool
     /// `modified` is known to the day only: SFTP listings show no time for files older than half a year
     /// or dated after this Mac's clock.
@@ -117,28 +118,32 @@ public enum DirectoryLister {
 
     /// Lists a directory: ".." first (unless at root), then directories, then files, each group sorted by `sort`.
     public static func list(_ directory: URL, showHidden: Bool, sort: FileSortOrder = .default) throws -> [FileItem] {
-        // Resolved: a folder that is itself a symlink (like the OneDrive link in the home folder) can't be
-        // listed otherwise. The entries come under their real paths either way, as through a link further up.
+        // Read resolved: a folder that is itself a symlink (like the OneDrive link in the home folder) can't be
+        // listed otherwise, and what is read comes under real paths. The entries are named under `directory`,
+        // the path the panel shows: opening one stays below a link, and two panels on one folder agree.
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory.resolvingSymlinksInPath(), includingPropertiesForKeys: keys, options: [])
 
-        var items: [FileItem] = urls.compactMap { url in
-            let v = try? url.resourceValues(forKeys: Set(keys))
-            let hidden = v?.isHidden ?? url.lastPathComponent.hasPrefix(".")
+        var items: [FileItem] = urls.compactMap { real in
+            let v = try? real.resourceValues(forKeys: Set(keys))
+            let hidden = v?.isHidden ?? real.lastPathComponent.hasPrefix(".")
             if hidden && !showHidden { return nil }
+            let url = directory.appendingPathComponent(real.lastPathComponent, isDirectory: real.hasDirectoryPath)
             // A symlink to a folder is listed and opened as the folder, like Total Commander does.
+            let isLink = v?.isSymbolicLink == true
             var isDirectory = v?.isDirectory ?? false
-            if v?.isSymbolicLink == true {
+            if isLink {
                 var isDir: ObjCBool = false
-                isDirectory = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+                isDirectory = FileManager.default.fileExists(atPath: real.path, isDirectory: &isDir) && isDir.boolValue
             }
             return FileItem(
                 url: url,
-                name: url.lastPathComponent,
+                name: real.lastPathComponent,
                 isDirectory: isDirectory,
                 isHidden: hidden,
                 size: Int64(v?.fileSize ?? 0),
-                modified: v?.contentModificationDate)
+                modified: v?.contentModificationDate,
+                isSymlink: isLink)
         }
 
         items = sort.sorted(items)
