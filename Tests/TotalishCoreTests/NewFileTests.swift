@@ -70,13 +70,25 @@ import Testing
         #expect(s.read("notes.txt") == "kept")
     }
 
-    /// The file is put there by a rename that replaces nothing: that is what keeps a file that turns
-    /// up between the look and the creation.
-    @Test func theRenameThatPutsTheFileInPlaceReplacesNothing() throws {
+    /// Over SFTP there is a moment between the look at the name and the creation. A file that turns up
+    /// in it is kept: the empty one is put in place by a rename that replaces nothing.
+    @Test func aFileThatTurnsUpWhileTheNewOneIsSentIsKept() throws {
         let s = try Sandbox()
-        let (new, taken) = (try s.file("new", ""), try s.file("taken.txt", "kept"))
-        #expect(throws: SFTPError.self) { try SFTP.rename(self.remote(new), to: self.remote(taken), replacing: false) }
-        #expect(s.read("taken.txt") == "kept")
+        let file = s.root.appendingPathComponent("notes.txt")
+        let created = try SFTP.makeFile(remote(file)) { try s.file("notes.txt", "written meanwhile") }
+        #expect(!created)
+        #expect(s.read("notes.txt") == "written meanwhile")
+        // The empty file that was sent under another name is gone again.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: s.root.path) == ["notes.txt"])
+    }
+
+    /// A folder that turns up there is not a file to edit: an error, and nothing is left behind.
+    @Test func aFolderThatTurnsUpWhileTheNewFileIsSentIsAnError() throws {
+        let s = try Sandbox()
+        let file = s.root.appendingPathComponent("notes.txt")
+        #expect(throws: SFTPError.self) { try SFTP.makeFile(self.remote(file)) { _ = try s.dir("notes.txt") } }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: s.root.path) == ["notes.txt"])
+        #expect(FileOperations.isDirectory(file))
     }
 
     // MARK: - Where the cursor goes

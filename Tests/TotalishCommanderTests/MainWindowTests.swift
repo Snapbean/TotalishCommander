@@ -124,6 +124,22 @@ import Testing
         #expect(panel.cursorItem?.name == "notes.txt" && panel.marked.count == 2)
     }
 
+    /// Where upper and lower case are one (the usual Mac volume), `readme.md` is the `README.md` that is there.
+    @Test func anExistingFileTypedInOtherCaseGetsTheCursorToo() async throws {
+        let source = root.appendingPathComponent("source")
+        for name in ["README.md", "z.txt"] { try Data("kept".utf8).write(to: source.appendingPathComponent(name)) }
+        guard FileManager.default.fileExists(atPath: source.appendingPathComponent("readme.md").path) else { return }
+        let panel = controller.left
+        panel.reload()
+        panel.table.moveCursor(to: 2)
+
+        let opened = try await createFile("readme.md")
+
+        #expect(try Data(contentsOf: opened) == Data("kept".utf8))
+        #expect(panel.items.map(\.name) == ["..", "README.md", "z.txt"])
+        #expect(panel.cursorItem?.name == "README.md")
+    }
+
     @Test func aNewFileInANewFolderPutsTheCursorOnTheFolder() async throws {
         let source = root.appendingPathComponent("source")
         try Data("x".utf8).write(to: source.appendingPathComponent("a.txt"))

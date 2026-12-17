@@ -76,6 +76,7 @@ lands on it. Like F7 the name may be a path: `notes/todo.txt` creates the folder
 and leaves the cursor on it, and an absolute path or `host:/path` creates the file there. A name that
 belongs to a folder, or ends in `/`, is refused with a message. A new file that the panel does not show
 (a hidden one with hidden files off, or one the quick filter leaves out) is created and opened all the same.
+⇧F4 has no button on the function-key bar: it is the key, the menu item or the command palette.
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for each existing
 file you choose Overwrite, Overwrite if Newer (only when the source was modified later), Skip,

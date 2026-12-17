@@ -105,7 +105,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let bar = FunctionKeyBar(items: [
             ("F3", "View", #selector(toggleQuickLook(_:))),
             ("F4", "Edit", #selector(editFile(_:))),
-            ("⇧F4", "New File", #selector(newFile(_:))),
             ("F5", "Copy", #selector(copyFiles(_:))),
             ("F6", "Move", #selector(moveFiles(_:))),
             ("⇧F6", "Rename", #selector(renameFile(_:))),
@@ -410,7 +409,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
                 finish([], focus: focus, from: origin)
                 open(url)
             case .success(false):
-                origin.active?.reload(focus: focus) // nothing changed: the marks stay, the cursor goes to the file
+                // Nothing changed: the marks stay, the cursor goes to the file. Where upper and lower case
+                // are one, that file may be listed in other case than was typed.
+                let names = origin.active?.items.map(\.title) ?? []
+                let listed = focus.flatMap { typed in
+                    names.contains(typed) ? typed : names.first { $0.caseInsensitiveCompare(typed) == .orderedSame }
+                }
+                origin.active?.reload(focus: listed ?? focus)
                 open(url)
             case .failure(let error):
                 finish([TransferError(source: url, message: error.localizedDescription)], from: origin)
