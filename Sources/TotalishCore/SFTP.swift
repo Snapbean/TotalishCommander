@@ -81,16 +81,21 @@ public enum SFTP {
         var out = Data()
         var pending = Data()
         var started = 0
+        let promptPrefix = Data("sftp> ".utf8)
         while case let chunk = output.fileHandleForReading.availableData, !chunk.isEmpty {
             out.append(chunk)
             guard let onCommand else { continue }
             pending.append(chunk)
-            while let newline = pending.firstIndex(of: UInt8(ascii: "\n")) {
-                if pending[pending.startIndex..<newline].starts(with: Data("sftp> ".utf8)) {
+            var cursor = pending.startIndex
+            while let newline = pending[cursor...].firstIndex(of: UInt8(ascii: "\n")) {
+                if pending[cursor..<newline].starts(with: promptPrefix) {
                     onCommand(started)
                     started += 1
                 }
-                pending.removeSubrange(pending.startIndex...newline)
+                cursor = pending.index(after: newline)
+            }
+            if cursor != pending.startIndex {
+                pending.removeSubrange(pending.startIndex..<cursor)
             }
         }
         process.waitUntilExit()
@@ -340,52 +345,295 @@ public enum SFTPListing {
     /// could name any path on the machine.
     public static func parse(_ output: String, in directory: URL, listed: [URL]? = nil, now: Date = Date()) -> [FileItem] {
         let folders = listed.map { Set($0.map { Location.normalize($0.remotePath) }) }
-        return output.split(separator: "\n").compactMap { parseLine(String($0), in: directory, folders: folders, now: now) }
+        var dates = DateParser(now: now)
+        var items: [FileItem] = []
+        for line in output.split(separator: "\n") {
+            if let item = parseLine(line, in: directory, folders: folders, dates: &dates) {
+                items.append(item)
+            }
+        }
+        return items
     }
 
     static func parseLine(_ line: String, in directory: URL, folders: Set<String>? = nil, now: Date) -> FileItem? {
-        guard let m = line.firstMatch(
-            of: /^([\-dlcbps][^\s]*)\s+\S+\s+\S+\s+\S+\s+(\d+)\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{1,2}:\d{2}|\d{4}) (.+)$/
-        ) else { return nil }
-        let perms = m.1
-        let isLink = perms.hasPrefix("l")
-        var path = String(m.6)
-        if isLink, let arrow = path.range(of: " -> ") { path = String(path[..<arrow.lowerBound]) }
-        // `ls <dir>` prints each entry as "<dir>/<name>"; batched listings of several folders rely on that.
-        let name = (path as NSString).lastPathComponent
-        guard name != ".", name != ".." else { return nil }
+        var dates = DateParser(now: now)
+        return parseLine(line[...], in: directory, folders: folders, dates: &dates)
+    }
+
+    private static func parseLine(_ line: Substring, in directory: URL, folders: Set<String>?,
+                                  dates: inout DateParser) -> FileItem? {
+        let utf8 = line.utf8
+        var i = utf8.startIndex
+        let end = utf8.endIndex
+        guard i < end else { return nil }
+
+        // Column 1: permissions starting with one of -dlcbps
+        let typeByte = utf8[i]
+        guard typeByte == 0x2D || typeByte == 0x64 || typeByte == 0x6C || typeByte == 0x63
+                || typeByte == 0x62 || typeByte == 0x70 || typeByte == 0x73 else { return nil }
+        guard skipToken(&i, end, utf8), skipSpaces(&i, end, utf8),
+              skipToken(&i, end, utf8), skipSpaces(&i, end, utf8), // links
+              skipToken(&i, end, utf8), skipSpaces(&i, end, utf8), // owner
+              skipToken(&i, end, utf8), skipSpaces(&i, end, utf8)  // group
+        else { return nil }
+
+        // Column 5: size (\d+)
+        guard let size = parseInt64(&i, end, utf8), skipSpaces(&i, end, utf8) else { return nil }
+
+        // Column 6: month ([A-Za-z]{3}). A server that doesn't list in English ("Dez", "ene") still
+        // lists the file: only its date is left out.
+        let monthStart = i
+        guard skipToken(&i, end, utf8), utf8.distance(from: monthStart, to: i) == 3,
+              isMonthToken(utf8, from: monthStart),
+              skipSpaces(&i, end, utf8) else { return nil }
+        let month = monthNumber(utf8, from: monthStart)
+
+        // Column 7: day (\d{1,2})
+        let dayStart = i
+        guard let day = parseSmallInt(&i, end, utf8, maxDigits: 2), i != dayStart,
+              skipSpaces(&i, end, utf8) else { return nil }
+
+        // Column 8: timeOrYear (\d{1,2}:\d{2} or \d{4})
+        let timeStart = i
+        guard skipToken(&i, end, utf8) else { return nil }
+        let timeEnd = i
+        guard let parsedTime = parseTimeOrYear(utf8, from: timeStart, to: timeEnd) else { return nil }
+
+        // Single literal space followed by non-empty path
+        guard i < end, utf8[i] == 0x20 else { return nil }
+        i = utf8.index(after: i)
+        guard i < end else { return nil }
+
+        let isLink = typeByte == 0x6C // 'l'
+        let isDirectory = typeByte == 0x64 // 'd'
+        var path = line[i...]
+        if isLink, let arrow = path.range(of: " -> ") { path = path[..<arrow.lowerBound] }
+
+        let (parentPath, nameSub) = splitParentAndName(path)
+        guard nameSub != ".", nameSub != ".." else { return nil }
         // No names with control characters, as in an archive's listing.
-        guard !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
-        if let folders, !folders.contains(Location.normalize((path as NSString).deletingLastPathComponent)) { return nil }
+        guard !nameSub.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
+        if let folders, !folders.contains(Location.normalize(String(parentPath))) { return nil }
+
+        let name = String(nameSub)
         let url = path.hasPrefix("/") && directory.isRemote
-            ? URL.remote(host: directory.host!, path: Location.normalize(path))
+            ? URL.remote(host: directory.host!, path: Location.normalize(String(path)))
             : directory.child(name)
+        let modified = month.flatMap { dates.date(month: $0, day: day, timeOrYear: parsedTime) }
         return FileItem(
             url: url,
             name: name,
-            isDirectory: perms.hasPrefix("d"),
-            isHidden: name.hasPrefix("."),
-            size: Int64(m.2) ?? 0,
-            modified: date(month: String(m.3), day: String(m.4), timeOrYear: String(m.5), now: now),
+            isDirectory: isDirectory,
+            isHidden: nameSub.utf8.first == UInt8(ascii: "."),
+            size: size,
+            modified: modified,
             isSymlink: isLink,
-            isDateOnly: !m.5.contains(":"))
+            isDateOnly: parsedTime.isYear)
     }
 
-    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    // MARK: - Fast UTF-8 scanning helpers (shared with ArchiveListing)
+
+    enum TimeOrYear {
+        case time(hour: Int, minute: Int)
+        case year(Int)
+
+        var isYear: Bool {
+            if case .year = self { return true }
+            return false
+        }
+    }
+
+    @inline(__always)
+    static func isSpace(_ b: UInt8) -> Bool {
+        b == 0x20 || b == 0x09 || b == 0x0D || b == 0x0B || b == 0x0C
+    }
+
+    @inline(__always)
+    static func skipSpaces(_ i: inout Substring.UTF8View.Index, _ end: Substring.UTF8View.Index,
+                           _ utf8: Substring.UTF8View) -> Bool {
+        let start = i
+        while i < end, isSpace(utf8[i]) { i = utf8.index(after: i) }
+        return i != start
+    }
+
+    @inline(__always)
+    static func skipToken(_ i: inout Substring.UTF8View.Index, _ end: Substring.UTF8View.Index,
+                          _ utf8: Substring.UTF8View) -> Bool {
+        let start = i
+        while i < end, !isSpace(utf8[i]) { i = utf8.index(after: i) }
+        return i != start
+    }
+
+    @inline(__always)
+    static func skipDigits(_ i: inout Substring.UTF8View.Index, _ end: Substring.UTF8View.Index,
+                           _ utf8: Substring.UTF8View) -> Bool {
+        let start = i
+        while i < end, utf8[i] >= 0x30, utf8[i] <= 0x39 { i = utf8.index(after: i) }
+        return i != start && (i == end || isSpace(utf8[i]))
+    }
+
+    @inline(__always)
+    static func parseInt64(_ i: inout Substring.UTF8View.Index, _ end: Substring.UTF8View.Index,
+                           _ utf8: Substring.UTF8View) -> Int64? {
+        let start = i
+        var value: Int64 = 0
+        var overflowed = false
+        while i < end, utf8[i] >= 0x30, utf8[i] <= 0x39 {
+            let digit = Int64(utf8[i] - 0x30)
+            let (m, o1) = value.multipliedReportingOverflow(by: 10)
+            let (a, o2) = m.addingReportingOverflow(digit)
+            if o1 || o2 { overflowed = true } else { value = a }
+            i = utf8.index(after: i)
+        }
+        guard i != start, i == end || isSpace(utf8[i]) else { return nil }
+        return overflowed ? 0 : value
+    }
+
+    @inline(__always)
+    static func parseSmallInt(_ i: inout Substring.UTF8View.Index, _ end: Substring.UTF8View.Index,
+                              _ utf8: Substring.UTF8View, maxDigits: Int) -> Int? {
+        var value = 0, digits = 0
+        while i < end, utf8[i] >= 0x30, utf8[i] <= 0x39 {
+            digits += 1
+            if digits > maxDigits { return nil }
+            value = value * 10 + Int(utf8[i] - 0x30)
+            i = utf8.index(after: i)
+        }
+        guard digits > 0, i == end || isSpace(utf8[i]) else { return nil }
+        return value
+    }
+
+    @inline(__always)
+    /// Whether the three bytes at `start` are ASCII letters, the shape of a month column in any language.
+    static func isMonthToken(_ utf8: Substring.UTF8View, from start: Substring.UTF8View.Index) -> Bool {
+        var i = start
+        for _ in 0..<3 {
+            let b = utf8[i] | 0x20 // lowercase
+            guard b >= 0x61 && b <= 0x7A else { return false }
+            i = utf8.index(after: i)
+        }
+        return true
+    }
+
+    static func monthNumber(_ utf8: Substring.UTF8View, from start: Substring.UTF8View.Index) -> Int? {
+        let i1 = utf8.index(after: start)
+        let i2 = utf8.index(after: i1)
+        let packed = (UInt32(utf8[start]) << 16) | (UInt32(utf8[i1]) << 8) | UInt32(utf8[i2])
+        switch packed {
+        case 0x4A616E: return 1  // Jan
+        case 0x466562: return 2  // Feb
+        case 0x4D6172: return 3  // Mar
+        case 0x417072: return 4  // Apr
+        case 0x4D6179: return 5  // May
+        case 0x4A756E: return 6  // Jun
+        case 0x4A756C: return 7  // Jul
+        case 0x417567: return 8  // Aug
+        case 0x536570: return 9  // Sep
+        case 0x4F6374: return 10 // Oct
+        case 0x4E6F76: return 11 // Nov
+        case 0x446563: return 12 // Dec
+        default: return nil
+        }
+    }
+
+    @inline(__always)
+    static func parseTimeOrYear(_ utf8: Substring.UTF8View, from start: Substring.UTF8View.Index,
+                                to end: Substring.UTF8View.Index) -> TimeOrYear? {
+        let len = utf8.distance(from: start, to: end)
+        guard len == 4 || len == 5 else { return nil }
+        var i = start, first = 0, digits = 0
+        while i < end, utf8[i] >= 0x30, utf8[i] <= 0x39 {
+            first = first * 10 + Int(utf8[i] - 0x30)
+            digits += 1
+            i = utf8.index(after: i)
+        }
+        if i == end {
+            return digits == 4 ? .year(first) : nil
+        }
+        guard (digits == 1 || digits == 2), utf8[i] == 0x3A else { return nil }
+        i = utf8.index(after: i)
+        guard utf8.distance(from: i, to: end) == 2 else { return nil }
+        let m1 = utf8[i], m2 = utf8[utf8.index(after: i)]
+        guard m1 >= 0x30, m1 <= 0x39, m2 >= 0x30, m2 <= 0x39 else { return nil }
+        return .time(hour: first, minute: Int(m1 - 0x30) * 10 + Int(m2 - 0x30))
+    }
+
+    /// Matches `(path as NSString).deletingLastPathComponent` and `.lastPathComponent` without Obj-C bridging.
+    @inline(__always)
+    private static func splitParentAndName(_ path: Substring) -> (parent: Substring, name: Substring) {
+        let utf8 = path.utf8
+        var end = utf8.endIndex
+        while end > utf8.startIndex, utf8[utf8.index(before: end)] == 0x2F {
+            end = utf8.index(before: end)
+        }
+        if end == utf8.startIndex { return (path.isEmpty ? "" : "/", path.isEmpty ? "" : "/") }
+        let trimmed = path[..<end]
+        guard let slash = trimmed.utf8.lastIndex(of: 0x2F) else { return ("", trimmed) }
+        let name = trimmed[trimmed.utf8.index(after: slash)...]
+        let parent = slash == trimmed.utf8.startIndex ? trimmed[...slash] : trimmed[..<slash]
+        return (parent, name)
+    }
+
+    /// Caches `Calendar.current`, current year, and already-resolved `(month, day, time/year)` dates across a listing.
+    struct DateParser {
+        let calendar: Calendar
+        let currentYear: Int
+        let futureCutoff: Date
+        let tarPastCutoff: Date
+        private var cache: [UInt64: Date] = [:]
+
+        init(now: Date) {
+            calendar = Calendar.current
+            currentYear = calendar.component(.year, from: now)
+            futureCutoff = now.addingTimeInterval(86_400)
+            tarPastCutoff = now.addingTimeInterval(-365 * 86_400 / 2)
+        }
+
+        mutating func date(month: Int, day: Int, timeOrYear: TimeOrYear, allowFutureHalfYear: Bool = false) -> Date? {
+            let key: UInt64
+            switch timeOrYear {
+            case .year(let y):
+                key = (1 << 60) | (UInt64(y & 0xFFFF) << 24) | (UInt64(month & 0xF) << 16) | UInt64(day & 0xFF)
+            case .time(let h, let m):
+                key = (UInt64(allowFutureHalfYear ? 1 : 0) << 59) | (UInt64(month & 0xF) << 24)
+                    | (UInt64(day & 0xFF) << 16) | (UInt64(h & 0xFF) << 8) | UInt64(m & 0xFF)
+            }
+            if let cached = cache[key] { return cached }
+
+            let resolved: Date?
+            switch timeOrYear {
+            case .year(let y):
+                resolved = calendar.date(from: DateComponents(year: y, month: month, day: day))
+            case .time(let h, let m):
+                var c = DateComponents(year: currentYear, month: month, day: day, hour: h, minute: m)
+                if let d = calendar.date(from: c) {
+                    if d > futureCutoff {
+                        c.year = currentYear - 1
+                        resolved = calendar.date(from: c)
+                    } else {
+                        resolved = d
+                    }
+                } else {
+                    resolved = nil
+                }
+            }
+            var finalDate = resolved
+            if allowFutureHalfYear, !timeOrYear.isYear, let d = finalDate, d < tarPastCutoff {
+                finalDate = calendar.date(byAdding: .year, value: 1, to: d)
+            }
+            if let finalDate { cache[key] = finalDate }
+            return finalDate
+        }
+    }
 
     /// "Dec  5 22:56" (within the last ~6 months, year implied) or "Jul 22  2024".
     static func date(month: String, day: String, timeOrYear: String, now: Date) -> Date? {
-        guard let monthIndex = months.firstIndex(of: month), let day = Int(day) else { return nil }
-        let calendar = Calendar.current
-        var c = DateComponents(month: monthIndex + 1, day: day)
-        if timeOrYear.contains(":") {
-            let hm = timeOrYear.split(separator: ":").compactMap { Int($0) }
-            c.hour = hm[0]; c.minute = hm[1]
-            c.year = calendar.component(.year, from: now)
-            if let d = calendar.date(from: c), d > now.addingTimeInterval(86_400) { c.year! -= 1 }
-        } else {
-            c.year = Int(timeOrYear)
-        }
-        return calendar.date(from: c)
+        let mSub = month[...]
+        guard mSub.utf8.count == 3, let m = monthNumber(mSub.utf8, from: mSub.utf8.startIndex),
+              let d = Int(day) else { return nil }
+        let tSub = timeOrYear[...]
+        guard let parsed = parseTimeOrYear(tSub.utf8, from: tSub.utf8.startIndex, to: tSub.utf8.endIndex) else { return nil }
+        var parser = DateParser(now: now)
+        return parser.date(month: m, day: d, timeOrYear: parsed)
     }
 }

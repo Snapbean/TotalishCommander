@@ -18,6 +18,9 @@ public struct FileItem: Equatable, Sendable {
     /// In a list of files from several folders (search results): the folder the file is in, as a path
     /// below the folder that was searched, ending in "/". Empty in a folder's listing.
     public let shownIn: String
+    /// Name without extension (directories keep their full name, like Total Commander).
+    public let baseName: String
+    public let fileExtension: String
 
     /// What the entry is called in its list: its name, after the folder it is shown in.
     public var title: String { shownIn + name }
@@ -31,31 +34,54 @@ public struct FileItem: Equatable, Sendable {
 
     public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?,
                 isParentLink: Bool = false, isSymlink: Bool = false, isDateOnly: Bool = false, shownIn: String = "") {
+        var nativeName = name
+        nativeName.makeContiguousUTF8()
         self.isDateOnly = isDateOnly
         self.shownIn = shownIn
         self.url = url
-        self.name = name
+        self.name = nativeName
         self.isDirectory = isDirectory
         self.isHidden = isHidden
         self.size = size
         self.modified = modified
         self.isParentLink = isParentLink
         self.isSymlink = isSymlink
+        if isDirectory || isParentLink {
+            self.baseName = nativeName
+            self.fileExtension = ""
+        } else {
+            let (base, ext) = Self.splitName(nativeName)
+            self.baseName = base
+            self.fileExtension = ext
+        }
     }
 
-    /// Name without extension (directories keep their full name, like Total Commander).
-    public var baseName: String {
-        guard !isDirectory, !isParentLink else { return name }
-        let ext = (name as NSString).pathExtension
-        // Dotfiles like ".zshrc" have no extension.
-        guard !ext.isEmpty, name.count > ext.count + 1 else { return name }
-        return String(name.dropLast(ext.count + 1))
+    /// Splits a file name into (baseName, fileExtension) without NSString bridging.
+    /// Matches NSString.pathExtension: dotfiles (".zshrc", "..foo"), trailing-dot names ("foo.") and names whose
+    /// last dot is followed by a space, a slash or a bidi control ("Report v2.1 final") have no extension.
+    static func splitName(_ name: String) -> (String, String) {
+        let utf8 = name.utf8
+        guard let dot = utf8.lastIndex(of: UInt8(ascii: ".")),
+              utf8[..<dot].contains(where: { $0 != UInt8(ascii: ".") }) else {
+            return (name, "")
+        }
+        let afterDot = utf8.index(after: dot)
+        guard afterDot != utf8.endIndex else {
+            return (name, "")
+        }
+        let ext = name[afterDot...]
+        // Bytes >= 0x80 are rare in extensions: only then look at the scalars.
+        if ext.utf8.contains(where: { $0 == 0x20 || $0 == 0x2F || $0 >= 0x80 }),
+           ext.unicodeScalars.contains(where: { notInExtension.contains($0.value) }) {
+            return (name, "")
+        }
+        return (String(name[..<dot]), String(ext))
     }
 
-    public var fileExtension: String {
-        guard !isDirectory, !isParentLink, baseName != name else { return "" }
-        return (name as NSString).pathExtension
-    }
+    /// Characters NSString.pathExtension does not accept in an extension: space, "/" and the bidi controls.
+    private static let notInExtension: Set<UInt32> = [
+        0x20, 0x2F, 0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069,
+    ]
 }
 
 public enum SortKey: String, Sendable, CaseIterable {
@@ -87,33 +113,64 @@ public struct FileSortOrder: Equatable, Sendable {
     /// so for those keys they fall back to name. Ties are broken by name.
     /// A directory in `folderSizes` (by URL) has that size; the others count as smaller than all of those.
     public func sorted(_ items: [FileItem], folderSizes: [URL: Int64] = [:]) -> [FileItem] {
-        let parent = items.filter(\.isParentLink)
-        let dirs = items.filter { $0.isDirectory && !$0.isParentLink }
-        let files = items.filter { !$0.isDirectory }
-        return parent + sortGroup(dirs, folderSizes) + sortGroup(files, folderSizes)
-    }
-
-    private func sortGroup(_ group: [FileItem], _ folderSizes: [URL: Int64]) -> [FileItem] {
-        group.sorted { a, b in
-            var result = compare(a, b, folderSizes)
-            if result == .orderedSame { result = a.name.localizedStandardCompare(b.name) }
-            return ascending ? result == .orderedAscending : result == .orderedDescending
+        var parent: [FileItem] = []
+        var dirs: [FileItem] = []
+        var files: [FileItem] = []
+        files.reserveCapacity(items.count)
+        for item in items {
+            if item.isParentLink {
+                parent.append(item)
+            } else if item.isDirectory {
+                dirs.append(item)
+            } else {
+                files.append(item)
+            }
         }
+        sortInPlace(&dirs, folderSizes)
+        sortInPlace(&files, folderSizes)
+        var result: [FileItem] = []
+        result.reserveCapacity(items.count)
+        result.append(contentsOf: parent)
+        result.append(contentsOf: dirs)
+        result.append(contentsOf: files)
+        return result
     }
 
-    private func compare(_ a: FileItem, _ b: FileItem, _ folderSizes: [URL: Int64]) -> ComparisonResult {
+    private func sortInPlace(_ group: inout [FileItem], _ folderSizes: [URL: Int64]) {
+        guard group.count > 1 else { return }
+        let asc = ascending
         switch key {
         case .name:
-            return a.name.localizedStandardCompare(b.name)
+            group.sort { a, b in
+                let result = a.name.localizedStandardCompare(b.name)
+                return asc ? result == .orderedAscending : result == .orderedDescending
+            }
         case .ext:
-            return a.fileExtension.localizedStandardCompare(b.fileExtension)
+            group.sort { a, b in
+                var result: ComparisonResult
+                if a.fileExtension == b.fileExtension {
+                    result = a.name.localizedStandardCompare(b.name)
+                } else {
+                    result = a.fileExtension.localizedStandardCompare(b.fileExtension)
+                    if result == .orderedSame { result = a.name.localizedStandardCompare(b.name) }
+                }
+                return asc ? result == .orderedAscending : result == .orderedDescending
+            }
         case .size:
-            let sa = a.isDirectory ? folderSizes[a.url] ?? -1 : a.size
-            let sb = b.isDirectory ? folderSizes[b.url] ?? -1 : b.size
-            return sa == sb ? .orderedSame : (sa < sb ? .orderedAscending : .orderedDescending)
+            group.sort { a, b in
+                let sa = a.isDirectory ? folderSizes[a.url] ?? -1 : a.size
+                let sb = b.isDirectory ? folderSizes[b.url] ?? -1 : b.size
+                if sa != sb { return asc ? sa < sb : sa > sb }
+                let result = a.name.localizedStandardCompare(b.name)
+                return asc ? result == .orderedAscending : result == .orderedDescending
+            }
         case .date:
-            let da = a.modified ?? .distantPast, db = b.modified ?? .distantPast
-            return da == db ? .orderedSame : (da < db ? .orderedAscending : .orderedDescending)
+            group.sort { a, b in
+                let da = a.modified ?? .distantPast, db = b.modified ?? .distantPast
+                if da != db { return asc ? da < db : da > db }
+                let result = a.name.localizedStandardCompare(b.name)
+                return asc ? result == .orderedAscending : result == .orderedDescending
+            }
         }
     }
 }
@@ -122,6 +179,7 @@ public enum DirectoryLister {
     private static let keys: [URLResourceKey] = [
         .isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey,
     ]
+    private static let keySet = Set(keys)
 
     /// Lists a directory: ".." first (unless at root), then directories, then files, each group sorted by `sort`.
     public static func list(_ directory: URL, showHidden: Bool, sort: FileSortOrder = .default) throws -> [FileItem] {
@@ -131,10 +189,13 @@ public enum DirectoryLister {
         let urls = try FileManager.default.contentsOfDirectory(
             at: directory.resolvingSymlinksInPath(), includingPropertiesForKeys: keys, options: [])
 
-        var items: [FileItem] = urls.compactMap { url in
-            let v = try? url.resourceValues(forKeys: Set(keys))
-            let hidden = v?.isHidden ?? url.lastPathComponent.hasPrefix(".")
-            if hidden && !showHidden { return nil }
+        var items: [FileItem] = []
+        items.reserveCapacity(urls.count + 1)
+        for url in urls {
+            let v = try? url.resourceValues(forKeys: keySet)
+            let name = url.lastPathComponent
+            let hidden = v?.isHidden ?? name.hasPrefix(".")
+            if hidden && !showHidden { continue }
             // A symlink to a folder is listed and opened as the folder, like Total Commander does.
             let isLink = v?.isSymbolicLink == true
             var isDirectory = v?.isDirectory ?? false
@@ -142,14 +203,14 @@ public enum DirectoryLister {
                 var isDir: ObjCBool = false
                 isDirectory = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
             }
-            return FileItem(
+            items.append(FileItem(
                 url: url,
-                name: url.lastPathComponent,
+                name: name,
                 isDirectory: isDirectory,
                 isHidden: hidden,
                 size: Int64(v?.fileSize ?? 0),
                 modified: v?.contentModificationDate,
-                isSymlink: isLink)
+                isSymlink: isLink))
         }
 
         items = sort.sorted(items)

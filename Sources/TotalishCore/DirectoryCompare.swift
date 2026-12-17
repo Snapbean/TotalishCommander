@@ -132,11 +132,25 @@ public enum DirectoryCompare {
             case (nil, nil): continue
             }
             let path = folder + name
+            let contents: [FileItem]
+            let leftSize: Int64
+            let rightSize: Int64
+            if b == nil, let a {
+                contents = a.isDirectory ? left.contents(of: path) : []
+                leftSize = a.isDirectory ? contents.reduce(0) { $0 + ($1.isDirectory ? 0 : $1.size) } : a.size
+                rightSize = 0
+            } else if a == nil, let b {
+                contents = b.isDirectory ? right.contents(of: path) : []
+                leftSize = 0
+                rightSize = b.isDirectory ? contents.reduce(0) { $0 + ($1.isDirectory ? 0 : $1.size) } : b.size
+            } else {
+                contents = []
+                leftSize = a.map { left.size(of: $0, at: path) } ?? 0
+                rightSize = b.map { right.size(of: $0, at: path) } ?? 0
+            }
             entries.append(Entry(path: path, leftURL: a?.url ?? leftDir.child(name),
                                  rightURL: b?.url ?? rightDir.child(name), left: a, right: b, difference: difference,
-                                 leftSize: a.map { left.size(of: $0, at: path) } ?? 0,
-                                 rightSize: b.map { right.size(of: $0, at: path) } ?? 0,
-                                 contents: b == nil ? left.contents(of: path) : a == nil ? right.contents(of: path) : []))
+                                 leftSize: leftSize, rightSize: rightSize, contents: contents))
         }
     }
 
@@ -156,10 +170,18 @@ public enum DirectoryCompare {
     /// equally old up to two seconds apart: FAT and exFAT volumes keep dates in steps of two seconds.
     static func dateOrder(_ a: FileItem, _ b: FileItem) -> ComparisonResult {
         guard let x = a.modified, let y = b.modified else { return .orderedSame }
-        let calendar = Calendar.current
-        func cut(_ date: Date, to unit: Calendar.Component) -> Date { calendar.dateInterval(of: unit, for: date)?.start ?? date }
-        if a.isDateOnly || b.isDateOnly { return cut(x, to: .day).compare(cut(y, to: .day)) }
-        if a.url.isRemote || b.url.isRemote { return cut(x, to: .minute).compare(cut(y, to: .minute)) }
+        if a.isDateOnly || b.isDateOnly {
+            let calendar = Calendar.current
+            let dx = calendar.dateInterval(of: .day, for: x)?.start ?? x
+            let dy = calendar.dateInterval(of: .day, for: y)?.start ?? y
+            return dx.compare(dy)
+        }
+        if a.url.isRemote || b.url.isRemote {
+            let calendar = Calendar.current
+            let mx = calendar.dateInterval(of: .minute, for: x)?.start ?? x
+            let my = calendar.dateInterval(of: .minute, for: y)?.start ?? y
+            return mx.compare(my)
+        }
         return abs(x.timeIntervalSince(y)) <= 2 ? .orderedSame : x.compare(y)
     }
 
@@ -172,28 +194,62 @@ public enum DirectoryCompare {
         init(_ items: [FileItem], below root: URL, _ includeHidden: Bool) throws {
             self.includeHidden = includeHidden
             let base = Transfers.path(root), prefix = base.hasSuffix("/") ? base : base + "/"
-            byFolder = try Dictionary(grouping: items.filter { !$0.isParentLink }.map(\.unfollowed)) { item in
+            var grouped: [String: [FileItem]] = [:]
+            for item in items.lazy.filter({ !$0.isParentLink }).map(\.unfollowed) {
                 let path = Transfers.path(item.url)
                 guard path.hasPrefix(prefix) else {
                     throw SFTPError(message: "Cannot compare: \(item.url.displayPath) is not in \(root.displayPath).")
                 }
-                let folder = (String(path.dropFirst(prefix.count)) as NSString).deletingLastPathComponent
-                return folder.isEmpty ? "" : folder + "/"
+                var rel = path.dropFirst(prefix.count)
+                while rel.last == "/" { rel = rel.dropLast() }
+                let folder: String
+                if let slash = rel.utf8.lastIndex(of: 0x2F) {
+                    folder = String(rel[...slash])
+                } else {
+                    folder = ""
+                }
+                grouped[folder, default: []].append(item)
             }
+            byFolder = grouped
         }
 
         func children(in folder: String) -> [String: FileItem] {
-            let listed = (byFolder[folder] ?? []).filter { includeHidden || !$0.name.hasPrefix(".") }
-            return Dictionary(listed.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            guard let listed = byFolder[folder] else { return [:] }
+            var map: [String: FileItem] = [:]
+            map.reserveCapacity(listed.count)
+            for item in listed where includeHidden || !item.name.hasPrefix(".") {
+                if map[item.name] == nil { map[item.name] = item }
+            }
+            return map
         }
 
         /// Everything below the folder at `path`, hidden names included.
         func contents(of path: String) -> [FileItem] {
-            (byFolder[path + "/"] ?? []).flatMap { [$0] + ($0.isDirectory ? contents(of: path + "/" + $0.name) : []) }
+            var result: [FileItem] = []
+            collectContents(of: path, into: &result)
+            return result
+        }
+
+        private func collectContents(of path: String, into result: inout [FileItem]) {
+            guard let children = byFolder[path + "/"] else { return }
+            result.reserveCapacity(result.count + children.count)
+            for child in children {
+                result.append(child)
+                if child.isDirectory { collectContents(of: path + "/" + child.name, into: &result) }
+            }
         }
 
         func size(of item: FileItem, at path: String) -> Int64 {
-            item.isDirectory ? contents(of: path).reduce(0) { $0 + ($1.isDirectory ? 0 : $1.size) } : item.size
+            item.isDirectory ? directorySize(at: path) : item.size
+        }
+
+        private func directorySize(at path: String) -> Int64 {
+            guard let children = byFolder[path + "/"] else { return 0 }
+            var total: Int64 = 0
+            for child in children {
+                total += child.isDirectory ? directorySize(at: path + "/" + child.name) : child.size
+            }
+            return total
         }
     }
 

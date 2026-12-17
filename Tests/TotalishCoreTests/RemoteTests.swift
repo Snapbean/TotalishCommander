@@ -53,6 +53,22 @@ import Testing
     #expect(cal.component(.year, from: items[1].modified!) == 2026)
 }
 
+@Test func keepsSFTPEntriesWithMonthsNotInEnglish() throws {
+    // A server that ignores the locale ssh sends lists in its own language: the files stay, without a date.
+    let dir = URL.remote(host: "workserver", path: "/home/mira")
+    let output = """
+        -rw-r--r--    ? 1000     1000          807 Dez 10  2025 /home/mira/rechnung.pdf
+        -rw-r--r--    ? 1000     1000           12 ene  3 08:00 /home/mira/enero.txt
+        -rw-r--r--    ? 1000     1000           12 Jun  3 08:00 /home/mira/june.txt
+        -rw-r--r--    ? 1000     1000           12 J1n  3 08:00 /home/mira/broken.txt
+        """
+    let items = SFTPListing.parse(output, in: dir)
+    #expect(items.map(\.name) == ["rechnung.pdf", "enero.txt", "june.txt"])
+    #expect(items[0].modified == nil && items[0].size == 807 && items[0].isDateOnly)
+    #expect(items[1].modified == nil)
+    #expect(items[2].modified != nil)
+}
+
 @Test func quotesSFTPPaths() throws {
     #expect(try SFTP.quote(#"/a b/"q"\x"#) == #""/a b/\"q\"\\x""#)
     // A quote or backslash and a combining accent are one Character; they must still be escaped.

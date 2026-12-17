@@ -125,23 +125,49 @@ final class ColumnHeaderCell: NSTableHeaderCell {
 }
 
 final class FileCellView: NSTableCellView {
-    var isMarked = false { didSet { applyColors() } }
-    var isDimmed = false { didSet { applyColors() } }
+    private var _isMarked = false
+    private var _isDimmed = false
+    /// False until the theme colors were first applied: a new label starts in the system label color.
+    private var colorsApplied = false
+    var isMarked: Bool {
+        get { _isMarked }
+        set {
+            guard newValue != _isMarked else { return }
+            _isMarked = newValue
+            applyColors()
+        }
+    }
+    var isDimmed: Bool {
+        get { _isDimmed }
+        set {
+            guard newValue != _isDimmed else { return }
+            _isDimmed = newValue
+            applyColors()
+        }
+    }
 
     override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { applyColors() }
+        didSet { if backgroundStyle != oldValue { applyColors() } }
+    }
+
+    func setStyle(dimmed: Bool, marked: Bool, force: Bool = false) {
+        let changed = _isDimmed != dimmed || _isMarked != marked
+        _isDimmed = dimmed
+        _isMarked = marked
+        if force || changed || !colorsApplied { applyColors() }
     }
 
     private func applyColors() {
         let onCursor = backgroundStyle == .emphasized
         let color: NSColor
-        switch (onCursor, isMarked) {
+        switch (onCursor, _isMarked) {
         case (true, true): color = Theme.cursorMarkedText
         case (true, false): color = Theme.cursorText
         case (false, true): color = Theme.marked
-        case (false, false): color = isDimmed ? Theme.dimText : Theme.text
+        case (false, false): color = _isDimmed ? Theme.dimText : Theme.text
         }
         textField?.textColor = color
+        colorsApplied = textField != nil
     }
 }
 

@@ -27,6 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        windowController?.flushHistory() // visited folders are written in the background
+    }
+
     private var appearanceChoice: String {
         UserDefaults.standard.string(forKey: Self.appearanceKey) ?? "system"
     }

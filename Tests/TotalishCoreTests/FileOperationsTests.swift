@@ -97,6 +97,18 @@ final class Sandbox: Sendable {
     #expect(dot.baseName == ".zshrc" && dot.fileExtension == "")
 }
 
+@Test func splitsExtensionLikeNSString() {
+    let names = ["Report v2.1 final", "a.b c", "a. b", "a.", "..foo", "a..", "x.tar.gz", "photo.JPG", "a.\u{00A0}b",
+                 "a.b\u{200E}", "a.b\tc", "a.é", "übung 1.pdf", "x.y\u{202E}z", "...", "a.b.c d"]
+    for name in names {
+        let item = FileItem(url: URL(fileURLWithPath: "/x/" + name), name: name, isDirectory: false, isHidden: false,
+                            size: 0, modified: nil)
+        let ext = (name as NSString).pathExtension
+        #expect(item.fileExtension == ext, "\(name.debugDescription)")
+        #expect(item.baseName == (ext.isEmpty ? name : String(name.dropLast(ext.count + 1))), "\(name.debugDescription)")
+    }
+}
+
 @Test func copiesIntoDirectory() throws {
     let s = try Sandbox()
     let a = try s.file("left/a.txt", "A")

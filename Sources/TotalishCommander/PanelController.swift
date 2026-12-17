@@ -36,7 +36,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private(set) var items: [FileItem] = []
     /// The whole listing of `directory`, including what the quick filter hides.
     private(set) var allItems: [FileItem] = []
-    private(set) var filter = ""
+    private(set) var filter = "" {
+        didSet { compiledFilter = NamePattern(filter, containing: true) }
+    }
+    private var compiledFilter = NamePattern("", containing: true)
     private(set) var marked: Set<URL> = []
     /// The files of the drag that started in this panel, while it lasts.
     var dragged: [URL] = []
@@ -111,6 +114,12 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         if !sources.isEmpty { return sources }
         guard let item = cursorItem, !item.isParentLink else { return [] }
         return [item.url]
+    }
+
+    /// Cheap check for menu validation without allocating `selectedSources`.
+    var hasSelectedSources: Bool {
+        if !marked.isEmpty, items.contains(where: { marked.contains($0.url) }) { return true }
+        return cursorItem.map { !$0.isParentLink } ?? false
     }
 
     // MARK: - View
@@ -295,6 +304,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     }
 
     private func apply(_ list: [FileItem], at target: URL, focus: String?, keepSizes: Bool = false) {
+        loadViewIfNeeded()
         let changed = target != directory
         directory = target
         if changed, !filterField.isHidden { // the filter belongs to the folder it was typed in
@@ -351,6 +361,36 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
     }
 
+    /// Re-reads a local directory off the main thread (used by automatic focus refreshes so large
+    /// folders never stall the UI when switching back to the app).
+    func reloadInBackground(focus: String? = nil, keepSizes: Bool = false) {
+        guard !isLoadingRemote else { return }
+        if directory.isRemote || directory.isArchive || directory.isSearch {
+            reload(focus: focus, keepSizes: keepSizes)
+            return
+        }
+        let target = directory.standardizedFileURL
+        let (hidden, sort) = (showHidden, sortOrder)
+        loadGeneration += 1
+        let generation = loadGeneration
+        Task {
+            let result = await Task.detached {
+                Result { try DirectoryLister.list(target, showHidden: hidden, sort: sort) }
+            }.value
+            guard generation == loadGeneration else { return }
+            let liveFocus = focus ?? cursorItem?.title
+            switch result {
+            case .success(let list):
+                // Sorted under the order of when it started: the user may have chosen another since.
+                let sorted = sort == sortOrder ? list : sortOrder.sorted(list, folderSizes: [:])
+                apply(sorted, at: target, focus: liveFocus, keepSizes: keepSizes)
+            case .failure:
+                // Directory vanished or became unreadable: fall back to the synchronous walk-up path.
+                reload(focus: liveFocus, keepSizes: keepSizes)
+            }
+        }
+    }
+
     /// Sorts by `key`; choosing the current key again reverses the direction.
     func sort(by key: SortKey) {
         let ascending = key == sortOrder.key ? !sortOrder.ascending : (key == .name || key == .ext)
@@ -363,6 +403,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let order = FileSortOrder(key: key, ascending: d.ascending)
         guard order != sortOrder else { return }
         sortOrder = order
+        // A background reload still running was sorted under the old order: it re-sorts its result.
         delegate?.panelDidChangeSort(self)
         let cursorName = cursorItem?.title
         allItems = order.sorted(allItems, folderSizes: folderSizes)
@@ -434,11 +475,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     }
 
     /// Whether the filter text holds a pattern at all, not just spaces or ";".
-    var isFiltering: Bool { !NamePattern(filter, containing: true).isEmpty }
+    var isFiltering: Bool { !compiledFilter.isEmpty }
 
     private func visible(_ list: [FileItem]) -> [FileItem] {
-        let pattern = NamePattern(filter, containing: true)
-        return pattern.isEmpty ? list : list.filter { $0.isParentLink || pattern.matches($0) }
+        compiledFilter.isEmpty ? list : list.filter { $0.isParentLink || compiledFilter.matches($0) }
     }
 
     func showFilterField(_ show: Bool) {
@@ -608,9 +648,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         updateStatus()
     }
 
-    /// Redraws the rows in place. Unlike `reloadData()` this leaves the cursor where it is.
+    /// Redraws the rows that have views in place. Unlike `reloadData()` this leaves the cursor where it is.
+    /// Rows the table prepared beyond the visible ones (for scrolling) are redrawn too, or they would keep
+    /// their old content; rows without a view get theirs fresh when they are shown.
     private func redrawRows() {
-        table.reloadData(forRowIndexes: IndexSet(0..<table.numberOfRows), columnIndexes: IndexSet(0..<table.numberOfColumns))
+        var rows = IndexSet()
+        table.enumerateAvailableRowViews { _, row in rows.insert(row) }
+        guard !rows.isEmpty else { return }
+        table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(0..<table.numberOfColumns))
     }
 
     // MARK: - FileTableViewDelegate
@@ -664,17 +709,18 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let id = tableColumn?.identifier else { return nil }
         let item = items[row]
-        let folderSize = sizesPending.contains(item.url) ? nil : folderSizes[item.url]
-        let cell = makeCell(id, withIcon: id.rawValue == "name")
+        let colID = id.rawValue
+        let cell = makeCell(id, withIcon: colID == "name")
         let tf = cell.textField!
         tf.font = Theme.font
-        tf.alignment = id.rawValue == "size" ? .right : .left
+        tf.alignment = colID == "size" ? .right : .left
 
-        switch id.rawValue {
+        var dimCell = item.isHidden
+        switch colID {
         case "name":
             if item.isParentLink {
                 tf.stringValue = ".."
-                cell.imageView?.image = NSImage(systemSymbolName: "arrow.turn.left.up", accessibilityDescription: "Parent")
+                cell.imageView?.image = Self.parentIcon
             } else {
                 tf.stringValue = item.shownIn + (item.isDirectory ? item.name : item.baseName) // search results: with the folder
                 cell.imageView?.image = Self.icon(for: item)
@@ -683,27 +729,50 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         case "ext":
             tf.stringValue = item.fileExtension
         case "size":
+            let folderSize = item.isDirectory && !sizesPending.contains(item.url) ? folderSizes[item.url] : nil
             if item.isDirectory, folderSize == nil {
                 tf.stringValue = sizesPending.contains(item.url) ? "…" : "<DIR>"
+                dimCell = true
             } else {
                 tf.stringValue = Self.sizeFormatter.string(fromByteCount: folderSize ?? item.size)
             }
         case "date":
             tf.stringValue = item.modified.map(Self.dateFormatter.string(from:)) ?? ""
+            dimCell = true
         default:
             break
         }
-        cell.isDimmed = item.isHidden || id.rawValue == "date" || (id.rawValue == "size" && item.isDirectory && folderSize == nil)
-        cell.isMarked = marked.contains(item.url)
+        cell.setStyle(dimmed: dimCell, marked: !marked.isEmpty && marked.contains(item.url))
         return cell
     }
 
-    /// Local files get their real icon; remote ones and those in an archive an icon for their type.
+    private static let parentIcon = NSImage(systemSymbolName: "arrow.turn.left.up", accessibilityDescription: "Parent")
+    private static let folderIcon = NSWorkspace.shared.icon(for: .folder)
+    private static let symlinkIcon = NSWorkspace.shared.icon(for: .symbolicLink)
+    private static var extensionIcons: [String: NSImage] = [:]
+    private static var localIcons: [String: (modified: Date?, image: NSImage)] = [:]
+
+    /// Local files and folders get their real Finder icon (custom folder icons, apps and other bundles,
+    /// links, executables), cached by path so scrolling and refreshes don't ask LaunchServices again for
+    /// each row. An item whose date changed is asked again: a new custom folder icon changes the folder's.
+    /// Remote files and those in an archive get the icon of their type, cached by extension.
     private static func icon(for item: FileItem) -> NSImage {
-        guard item.url.needsLocalCopy else { return NSWorkspace.shared.icon(forFile: item.url.path) }
-        if item.isDirectory { return NSWorkspace.shared.icon(for: .folder) }
-        if item.isSymlink { return NSWorkspace.shared.icon(for: .symbolicLink) }
-        return NSWorkspace.shared.icon(for: UTType(filenameExtension: item.fileExtension) ?? .data)
+        if !item.url.needsLocalCopy {
+            let path = item.url.path
+            if let cached = localIcons[path], cached.modified == item.modified { return cached.image }
+            if localIcons.count >= 4096 { localIcons.removeAll(keepingCapacity: true) }
+            let img = NSWorkspace.shared.icon(forFile: path)
+            localIcons[path] = (item.modified, img)
+            return img
+        }
+        if item.isDirectory { return folderIcon }
+        if item.isSymlink { return symlinkIcon }
+        let ext = item.fileExtension.lowercased()
+        if let cached = extensionIcons[ext] { return cached }
+        if extensionIcons.count >= 512 { extensionIcons.removeAll(keepingCapacity: true) }
+        let img = NSWorkspace.shared.icon(for: (ext.isEmpty ? nil : UTType(filenameExtension: ext)) ?? .data)
+        extensionIcons[ext] = img
+        return img
     }
 
     private func makeCell(_ id: NSUserInterfaceItemIdentifier, withIcon: Bool) -> FileCellView {

@@ -106,8 +106,7 @@ final class PanelSide: NSViewController {
             self?.focus()
         }
         view = root
-        // A tab in the background is listed and refreshed too, so each has its view from the start.
-        tabs.forEach { _ = $0.view }
+        // Background tabs restored at launch load their views lazily when first selected.
         show(selected, focus: false)
     }
 
@@ -277,7 +276,19 @@ final class TabStrip: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    private struct TabState: Equatable {
+        let title: String
+        let path: String
+        let locked: Bool
+    }
+    private var renderedTabs: [TabState] = []
+    private var renderedSelected = -1
+
     func show(_ tabs: [(title: String, path: String, locked: Bool)], selected: Int) {
+        let next = tabs.map { TabState(title: $0.title, path: $0.path, locked: $0.locked) }
+        if next == renderedTabs, selected == renderedSelected { return }
+        renderedTabs = next
+        renderedSelected = selected
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for (index, tab) in tabs.enumerated() {
             let item = TabItem(title: tab.title, locked: tab.locked, selected: index == selected)
