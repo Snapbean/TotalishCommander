@@ -858,6 +858,8 @@ extension MainWindowController: NSMenuItemValidation {
             return canCompareFolders
         case #selector(showFavorites(_:)), #selector(addFavorite(_:)), #selector(removeFavorite(_:)):
             return validateFavorites(menuItem)
+        case #selector(goBack(_:)), #selector(goForward(_:)), #selector(showHistory(_:)), #selector(goToHistoryEntry(_:)):
+            return validateHistory(menuItem)
         case #selector(packFiles(_:)):
             return applies(.pack) && active.hasSelectedSources
         case #selector(newTab(_:)), #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)),

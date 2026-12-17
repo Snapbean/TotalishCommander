@@ -57,6 +57,8 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘⇧G | The same go-to list for the active panel: type parts of a visited folder (`dev tot`) or a path (`~`, relative paths, file paths, `host:/path`) |
 | ⌘D | Favorites: a menu of bookmarked folders at the active panel, with Add Current Folder and Remove Current Folder |
 | ⌘⇧H | Home |
+| ⌘[ / ⌘] | Back / forward through the folders the tab went through (cursor lands on the entry it was on when you left) |
+| ⌘Y | History: a menu of those folders at the active panel, newest first |
 | ⌘= | Show the active panel's folder in the other panel |
 | F9 | Open a terminal in the active panel's folder (remote: `ssh` to the machine, in that folder) |
 | ⇧F9 | Command bar: type a command, Return runs it in the active panel's folder, Esc goes back to the panel |
@@ -111,10 +113,10 @@ listed again also when it is in the background. While the go-to list (⌥F1 / �
 is open the tab commands are switched off.
 
 ⌘L locks a tab to its folder, shown by a lock in the strip. Whatever would change the folder of a locked
-tab, Return on a folder or an archive, Backspace, ⌘⇧G, ⌥F1 / ⌥F2, ⌘D, ⌘⇧H, ⌘= from the other panel, opens
-that folder in a new tab right of it instead, and the locked tab stays as it is. ⌘L again unlocks it. A
-locked tab whose folder is deleted is unlocked and moves to the nearest folder that still exists, like
-any other tab.
+tab, Return on a folder or an archive, Backspace, ⌘[ / ⌘], ⌘Y, ⌘⇧G, ⌥F1 / ⌥F2, ⌘D, ⌘⇧H, ⌘= from the other
+panel, opens that folder in a new tab right of it instead, and the locked tab stays as it is. ⌘L again
+unlocks it. A locked tab whose folder is deleted is unlocked and moves to the nearest folder that still
+exists, like any other tab.
 
 A new tab appears once its folder is listed: at once on this Mac, after a moment for a remote folder or
 an archive (the title bar says what is being opened). Asking for the same folder again while it is on
@@ -125,6 +127,26 @@ Tabs are restored at launch with their folder, sort order and lock, and the tab 
 and marks are not. Only folders on this Mac are restored: a tab on a remote machine is left out, a tab
 inside an archive comes back as the folder the archive is in, and a tab whose folder no longer exists
 is dropped. A panel whose tabs are all remote comes back as it was when it last had a local one.
+
+Every tab remembers the folders it went through (menu Go). ⌘[ goes back to the one before and ⌘] forward
+again, with the cursor on the entry it was on when you left that folder. ⌘Y (Go → History…) shows them as
+a menu at the active panel, newest first, with a check mark on the folder that is shown; choosing one goes
+straight there. Whatever a panel can show is in the history: folders on this Mac and on a remote machine,
+every folder inside an archive, and search results, which come back as they were fed to the tab (the files
+are looked up again, the search is not run again); each search that was fed is a step of its own, also a
+second search of the same folder that found other files. Going somewhere else from an earlier folder
+forgets the folders that lay ahead of it, as in a browser; a refresh is no step. The last 50 folders are
+kept. While a folder is still being listed (a remote one, an archive), another ⌘[ or ⌘] counts from that
+folder, so pressing ⌘[ twice goes back two. Back and Forward are switched off at either end of the
+history, History… while the tab has been nowhere else, and all three while the go-to list is open. A new
+tab starts its own history, also one opened with ⌘T. A locked tab stays where it is, in its history too:
+the folder opens in a new tab, and search results, which exist only in their tab, as the folder that was
+searched. A folder on this Mac that is gone gets the usual message and leaves the history, so the next ⌘[
+leads past it; one that is there but can't be read, and a remote folder or an archive that can't be
+listed, gets the message and stays, as it may be readable or the machine back later. A step back or
+forward counts as a visit for the go-to list, like any other way of getting to a folder. The history lasts
+while the app runs and is not restored at launch: most of what it holds could not be restored (remote
+folders, archives, search results, the cursor), as with the tabs themselves.
 
 Return on an archive (`.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz`, `.tar.xz` / `.txz`, `.7z`)
 opens it like a folder, nested folders included; the path line shows where you are inside it, and

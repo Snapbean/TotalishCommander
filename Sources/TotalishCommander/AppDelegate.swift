@@ -128,6 +128,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         main.addItem(submenu: view, title: "View")
 
         let go = NSMenu(title: "Go")
+        // Through the folders the shown tab went through; disabled at either end.
+        go.addItem(withTitle: "Back", action: #selector(MainWindowController.goBack(_:)), keyEquivalent: "[")
+        go.addItem(withTitle: "Forward", action: #selector(MainWindowController.goForward(_:)), keyEquivalent: "]")
+        go.addItem(withTitle: "History…", action: #selector(MainWindowController.showHistory(_:)), keyEquivalent: "y")
+        go.addItem(.separator())
         go.addItem(item("Left Panel Location…", #selector(MainWindowController.chooseLeftLocation(_:)),
                         fkey: NSF1FunctionKey, modifiers: .option))
         go.addItem(item("Right Panel Location…", #selector(MainWindowController.chooseRightLocation(_:)),

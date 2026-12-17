@@ -168,6 +168,63 @@ import Testing
         #expect(controller.favoritesMenu().items.count == 4) // still the one favorite
     }
 
+    // MARK: - History
+
+    /// Back and Forward of the Go menu step through the active tab's folders, a remote one included, and
+    /// are switched off at either end; the history menu lists them newest first and jumps to one.
+    @Test func backForwardAndTheHistoryMenuFollowTheActiveTab() async throws {
+        let source = root.appendingPathComponent("source")
+        let remote = URL.remote(host: SFTP.loopbackHost, path: root.appendingPathComponent("target").path)
+        let panel = controller.left
+        func enabled(_ action: Selector) -> Bool {
+            controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: ""))
+        }
+        let back = #selector(MainWindowController.goBack(_:)), forward = #selector(MainWindowController.goForward(_:))
+        let menu = #selector(MainWindowController.showHistory(_:))
+        #expect(!enabled(back) && !enabled(forward) && !enabled(menu)) // the tab has been nowhere else yet
+
+        try Data("x".utf8).write(to: root.appendingPathComponent("target/there.txt"))
+        panel.navigate(to: remote)
+        try await wait("the remote folder is listed") { panel.directory == remote }
+        panel.table.moveCursor(to: 1)
+        #expect(panel.cursorItem?.name == "there.txt")
+        #expect(enabled(back) && !enabled(forward) && enabled(menu))
+
+        controller.goBack(nil)
+        #expect(panel.directory == source)
+        #expect(!enabled(back) && enabled(forward) && enabled(menu))
+        controller.goForward(nil)
+        try await wait("forward to the remote folder") { panel.directory == remote }
+        #expect(panel.cursorItem?.name == "there.txt")
+
+        let items = controller.historyMenu().items
+        #expect(items.map(\.title) == ["\(SFTP.loopbackHost):\(remote.path)", source.path])
+        #expect(items.map(\.state) == [.on, .off])
+        #expect(controller.validateMenuItem(items[1]))
+        controller.goToHistoryEntry(items[1])
+        #expect(panel.directory == source && controller.historyMenu().items.map(\.state) == [.off, .on])
+
+        // The other panel's tab has its own history.
+        controller.window?.makeFirstResponder(controller.right.table)
+        controller.panelDidBecomeActive(controller.right)
+        #expect(!enabled(back) && !enabled(forward) && !enabled(menu))
+    }
+
+    /// A step back or forward is a visit like any other for the go-to list's ranking.
+    @Test func goingBackCountsAsAVisitOfTheFolder() throws {
+        let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
+        let panel = controller.left
+        panel.navigate(to: target)
+        controller.goBack(nil)
+        #expect(panel.directory == source)
+
+        controller.flushHistory()
+        let file = root.appendingPathComponent("visited-folders.txt")
+        let visited = VisitHistory(text: try String(contentsOf: file, encoding: .utf8))
+        // The right panel went to `target` when the window was set up.
+        #expect(visited.entries[source.path]?.rank == 2 && visited.entries[target.path]?.rank == 2)
+    }
+
     // MARK: - Command palette
 
     /// The palette's commands as ⌘K lists them now: from the app's menu, validated by this window.
