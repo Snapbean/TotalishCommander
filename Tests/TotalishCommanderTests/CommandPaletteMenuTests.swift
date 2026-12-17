@@ -51,7 +51,7 @@ struct CommandPaletteMenuTests {
             "Show Hidden Files": "⌘⇧.", "Left Panel Location…": "⌥F1", "Right Panel Location…": "⌥F2",
             "Go to Folder…": "⌘⇧G", "Favorites…": "⌘D", "Home": "⌘⇧H", "Same Folder in Other Panel": "⌘=", "New Tab": "⌘T",
             "Close Tab": "⌘W", "Next Tab": "⌃⇥", "Previous Tab": "⌃⇧⇥", "Lock Tab": "⌘L",
-            "Open Terminal Here": "F9", "Run Command…": "⇧F9", "Find Files…": "⌥F7", "Feed Results to Panel": "⌘⇧F",
+            "Open Terminal Here": "F9", "Run Command…": "⇧F9", "Edit Command History…": "", "Find Files…": "⌥F7", "Feed Results to Panel": "⌘⇧F",
             "Compare Folders": "⇧F2", "Synchronize Folders…": "⌃S",
         ]
         for (title, shortcut) in expected {

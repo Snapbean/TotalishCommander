@@ -107,6 +107,60 @@ import Testing
         try await wait("the transfer has ended") { controller.transfers.jobs.isEmpty }
     }
 
+    // MARK: - Command bar
+
+    /// Return keeps the line in a scratch file next to the visited folders; ↑ and ↓ in the field walk
+    /// through the lines, ↓ past the newest comes back to what was typed.
+    @Test func theCommandBarRecallsEarlierCommandsWithUpAndDown() async throws {
+        let bar = controller.commandBar
+        #expect(controller.commandHistoryFile == root.appendingPathComponent("command-history.txt"))
+        #expect(controller.window?.makeFirstResponder(bar) == true)
+        let editor = try #require(bar.currentEditor() as? NSTextView)
+        func press(_ key: Selector) -> String {
+            editor.doCommand(by: key)
+            #expect(bar.stringValue == editor.string)
+            return editor.string
+        }
+        let up = #selector(NSResponder.moveUp(_:)), down = #selector(NSResponder.moveDown(_:))
+        func run(_ line: String) async throws {
+            _ = controller.window?.makeFirstResponder(bar)
+            let editor = try #require(bar.currentEditor() as? NSTextView)
+            editor.string = line
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await wait("the command has finished") { bar.running.isEmpty }
+        }
+
+        #expect(press(up) == "") // nothing to recall yet
+        try await run("true")
+        try await run("  touch made.txt ")
+        try await run("touch made.txt") // the same again is kept once
+        try await run("") // Return on an empty line runs nothing
+        let stored = try String(contentsOf: controller.commandHistoryFile, encoding: .utf8)
+        #expect(stored.hasSuffix("\ntrue\ntouch made.txt\n"))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("source/made.txt").path))
+
+        #expect(controller.window?.makeFirstResponder(bar) == true)
+        let typing = try #require(bar.currentEditor() as? NSTextView)
+        #expect(typing === editor) // the window's one field editor
+        editor.string = "ls -"
+        #expect(press(down) == "ls -") // ↓ before ↑ leaves the line alone
+        #expect(press(up) == "touch made.txt")
+        #expect(editor.selectedRange() == NSRange(location: 14, length: 0)) // ready to type on
+        #expect(press(up) == "true")
+        #expect(press(up) == "true") // the oldest stays
+        #expect(press(down) == "touch made.txt")
+        #expect(press(down) == "ls -")
+        #expect(controller.window?.firstResponder === editor) // the field kept the keyboard throughout
+
+        // A line added to the file by hand is found by the next walk.
+        try (stored + "echo by hand > /dev/null\n").write(to: controller.commandHistoryFile, atomically: true, encoding: .utf8)
+        #expect(press(up) == "echo by hand > /dev/null")
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:))) // running a recalled line makes it the newest
+        try await wait("the command has finished") { bar.running.isEmpty }
+        #expect(bar.stringValue.isEmpty)
+        #expect(controller.loadCommandHistory().commands == ["true", "touch made.txt", "echo by hand > /dev/null"])
+    }
+
     // MARK: - Favorites
 
     /// The ⌘D menu lists the favorites, kept in a scratch file next to the visited folders; Add and
