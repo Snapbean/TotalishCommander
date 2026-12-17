@@ -8,8 +8,7 @@ extension MainWindowController {
     @objc func goForward(_ sender: Any?) { stepInHistory(1) }
 
     private func stepInHistory(_ delta: Int) {
-        guard let index = active.history.index(stepping: delta) else { return NSSound.beep() }
-        active.goToHistory(index)
+        if !active.stepInHistory(delta) { NSSound.beep() }
     }
 
     /// The folders the shown tab went through, as a menu at the active panel.
@@ -44,8 +43,9 @@ extension MainWindowController {
         // Not under the go-to sheet: it was opened for the folder that is shown.
         guard window?.attachedSheet == nil else { return false }
         switch menuItem.action {
-        case #selector(goBack(_:)): return active.history.canGoBack
-        case #selector(goForward(_:)): return active.history.canGoForward
+        // Counted from the folder a step under way leads to.
+        case #selector(goBack(_:)): return active.history.index(stepping: -1, from: active.historyPosition) != nil
+        case #selector(goForward(_:)): return active.history.index(stepping: 1, from: active.historyPosition) != nil
         case #selector(showHistory(_:)): return active.history.entries.count > 1
         default: return true
         }

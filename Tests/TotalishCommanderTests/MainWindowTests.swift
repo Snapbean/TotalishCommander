@@ -219,7 +219,8 @@ import Testing
         #expect(panel.directory == source)
 
         controller.flushHistory()
-        let visited = VisitHistory(text: try String(contentsOf: root.appendingPathComponent("visited-folders.txt"), encoding: .utf8))
+        let file = root.appendingPathComponent("visited-folders.txt")
+        let visited = VisitHistory(text: try String(contentsOf: file, encoding: .utf8))
         // The right panel went to `target` when the window was set up.
         #expect(visited.entries[source.path]?.rank == 2 && visited.entries[target.path]?.rank == 2)
     }

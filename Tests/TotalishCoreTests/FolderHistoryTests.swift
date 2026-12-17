@@ -72,6 +72,39 @@ struct FolderHistoryTests {
         #expect(history.entries.map(\.location) == [a, b, a] && history.index == 2)
     }
 
+    /// Two searches of one folder have the same location: each entry keeps the files that were fed.
+    @Test func searchResultsAreAnEntryWithTheirFiles() {
+        let first = [URL(fileURLWithPath: "/Users/mira/a/one.txt")], second = [URL(fileURLWithPath: "/Users/mira/a/two.txt")]
+        var history = FolderHistory()
+        history.visit(a, leaving: nil)
+        history.visit(d, files: first, leaving: "in a")
+        history.visit(a, leaving: "in the first results")
+        history.visit(d, files: second, leaving: "in a again")
+        #expect(history.entries.map(\.location) == [a, d, a, d])
+        #expect(history.entries.map(\.files) == [nil, first, nil, second])
+
+        history.visit(d, files: second, leaving: "listed again") // a refresh of the results that are shown
+        #expect(history.entries.count == 4 && history.entries[3].cursor == nil)
+
+        // Other results fed while results of the same folder are shown are a step of their own.
+        history.visit(d, files: first, leaving: "in the second results")
+        #expect(history.entries.map(\.files) == [nil, first, nil, second, first] && history.index == 4)
+        #expect(history.entries[3].cursor == "in the second results")
+
+        // Forgetting the folder between two entries merges them only when they show the same files.
+        history.remove(at: 2)
+        #expect(history.entries.map(\.files) == [nil, first, second, first] && history.index == 3)
+    }
+
+    /// A second ⌘[ while the folder of the first is still being listed counts from that folder.
+    @Test func stepsCountFromTheFolderAStepUnderWayLeadsTo() {
+        let history = history([a, b, c, d])
+        #expect(history.index(stepping: -1, from: 2) == 1)
+        #expect(history.index(stepping: 1, from: 2) == 3)
+        #expect(history.index(stepping: -1, from: 0) == nil)
+        #expect(history.index(stepping: 1, from: nil) == nil && history.index(stepping: -1, from: nil) == 2)
+    }
+
     @Test func keepsTheNewestFoldersOnly() {
         var history = FolderHistory()
         let folders = (0..<FolderHistory.limit + 5).map { URL(fileURLWithPath: "/folder \($0)") }

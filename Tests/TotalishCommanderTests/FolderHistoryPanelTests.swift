@@ -15,7 +15,8 @@ final class FolderHistoryPanelTests {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("tc-history-\(UUID().uuidString)").resolvingSymlinksInPath()
         for folder in ["a/sub", "a/docs", "b"] {
-            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder),
+                                                    withIntermediateDirectories: true)
         }
         // Named once they exist: a folder's URL ends in a slash, as the panel has it.
         a = root.appendingPathComponent("a")
@@ -99,7 +100,8 @@ final class FolderHistoryPanelTests {
         try zip.run()
         zip.waitUntilExit()
         let (_, panel, window) = side()
-        let top = URL.archive(a.appendingPathComponent("pack.zip")), docs = URL.archive(a.appendingPathComponent("pack.zip"), path: "docs")
+        let top = URL.archive(a.appendingPathComponent("pack.zip"))
+        let docs = URL.archive(a.appendingPathComponent("pack.zip"), path: "docs")
 
         try cursor(panel, on: "pack.zip")
         panel.navigate(to: top)
@@ -118,6 +120,91 @@ final class FolderHistoryPanelTests {
         try await wait("forward into the archive") { panel.directory == docs }
         #expect(panel.items.map(\.name) == ["..", "read me.txt"])
         #expect(locations(panel) == [a, top, docs] && panel.history.index == 2 && window.errors.isEmpty)
+    }
+
+    /// An archive is listed in the background. A second ⌘[ before the listing is there goes one folder
+    /// further, and ⌘] takes the step back that is still under way.
+    @Test func stepsDuringAListingCountFromTheFolderItLeadsTo() async throws {
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "-r", "pack.zip", "docs", "one.txt"]
+        zip.currentDirectoryURL = a
+        try zip.run()
+        zip.waitUntilExit()
+        let (_, panel, window) = side()
+        let top = URL.archive(a.appendingPathComponent("pack.zip"))
+        let docs = URL.archive(a.appendingPathComponent("pack.zip"), path: "docs")
+        panel.navigate(to: top)
+        try await wait("the archive is listed") { panel.directory == top }
+        panel.navigate(to: docs)
+        try await wait("the folder inside is listed") { panel.directory == docs }
+
+        #expect(panel.stepInHistory(-1))
+        #expect(panel.directory == docs && panel.history.index == 2 && panel.historyPosition == 1) // on its way
+        #expect(panel.stepInHistory(-1)) // from the top of the archive, not from the folder still shown
+        #expect(panel.directory == a && panel.history.index == 0 && panel.historyPosition == 0)
+        #expect(!panel.stepInHistory(-1))
+        try await Task.sleep(for: .milliseconds(300)) // the listing that was passed over changes nothing
+        #expect(panel.directory == a && panel.history.index == 0)
+
+        #expect(panel.stepInHistory(1) && panel.stepInHistory(1) && !panel.stepInHistory(1))
+        #expect(panel.historyPosition == 2)
+        try await wait("forward twice at once") { panel.directory == docs }
+        #expect(panel.history.index == 2)
+
+        #expect(panel.stepInHistory(-1) && panel.stepInHistory(1)) // back, and forward again before it is there
+        #expect(panel.historyPosition == 2)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(panel.directory == docs && panel.history.index == 2 && locations(panel) == [a, top, docs])
+        #expect(window.errors.isEmpty)
+    }
+
+    /// a → b → a: the first and the last entry are the same folder, and each can be chosen.
+    @Test func choosingAnEarlierEntryForTheFolderThatIsShownMovesThere() throws {
+        let (_, panel, _) = side()
+        try cursor(panel, on: "two.txt")
+        panel.navigate(to: b)
+        panel.navigate(to: a)
+        try cursor(panel, on: "one.txt")
+        #expect(locations(panel) == [a, b, a] && panel.history.index == 2)
+
+        panel.goToHistory(0)
+
+        #expect(panel.history.index == 0 && panel.directory == a && locations(panel) == [a, b, a])
+        #expect(panel.cursorItem?.name == "two.txt") // where it was when that entry was left
+        #expect(panel.stepInHistory(1) && panel.directory == b)
+        #expect(panel.stepInHistory(1) && panel.directory == a && panel.cursorItem?.name == "one.txt")
+    }
+
+    /// Two searches of one folder are two entries, each with the files that were fed for it.
+    @Test func twoSearchesOfTheSameFolderEachComeBackWithTheirOwnFiles() async throws {
+        let (_, panel, window) = side()
+        let inA = URL.searchResults(in: a)
+        func shows(_ titles: [String]) -> Bool { panel.directory == inA && panel.items.map(\.title) == [".."] + titles }
+        panel.showResults([a.appendingPathComponent("one.txt"), a.appendingPathComponent("two.txt")], in: a)
+        try await wait("the first results are listed") { shows(["one.txt", "two.txt"]) }
+        try cursor(panel, on: "two.txt")
+        panel.navigate(to: b)
+        panel.showResults([a.appendingPathComponent("docs/read me.txt")], in: a)
+        try await wait("the second results are listed") { shows(["docs/read me.txt"]) }
+        #expect(locations(panel) == [a, inA, b, inA])
+
+        panel.goToHistory(1)
+        try await wait("the first results are back") { shows(["one.txt", "two.txt"]) }
+        #expect(panel.history.index == 1 && panel.cursorItem?.title == "two.txt")
+        panel.reload() // a refresh lists the same search again
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(shows(["one.txt", "two.txt"]) && locations(panel) == [a, inA, b, inA] && panel.history.index == 1)
+        panel.goToHistory(3)
+        try await wait("the second results are back") { shows(["docs/read me.txt"]) }
+
+        // Fed while results of that folder are shown, a search is a step of its own too.
+        panel.showResults([a.appendingPathComponent("one.txt")], in: a)
+        try await wait("the third results are listed") { shows(["one.txt"]) }
+        #expect(locations(panel) == [a, inA, b, inA, inA] && panel.history.index == 4)
+        #expect(panel.stepInHistory(-1))
+        try await wait("back to the second results") { shows(["docs/read me.txt"]) }
+        #expect(panel.history.index == 3 && window.errors.isEmpty)
     }
 
     /// The results fed to a tab are kept while its history leads to them, also those of an earlier search.
@@ -140,10 +227,9 @@ final class FolderHistoryPanelTests {
         try await wait("the second results are back") { panel.directory == inB }
         #expect(panel.items.map(\.title) == ["..", "y.txt"])
 
-        // Once the history no longer leads to them they are gone: their location shows the folder that was searched.
+        // Results that were left come back through the history only: their location alone shows the
+        // folder that was searched.
         panel.goToHistory(0)
-        panel.navigate(to: b)
-        #expect(locations(panel) == [a, b])
         panel.navigate(to: inA)
         #expect(panel.directory == a && window.errors.isEmpty)
     }
@@ -186,5 +272,20 @@ final class FolderHistoryPanelTests {
         #expect(locations(panel) == [a, b] && panel.history.index == 1)
         panel.goToHistory(0) // the next step back leads past it
         #expect(panel.directory == a && window.errors.count == 1)
+    }
+
+    /// Only a folder that is gone leaves: one that is there but can't be read may be readable later.
+    @Test func aFolderThatCannotBeReadGetsAMessageAndStaysInTheHistory() throws {
+        let (_, panel, window) = side()
+        let sub = a.appendingPathComponent("sub")
+        panel.navigate(to: sub)
+        panel.navigate(to: b)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sub.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sub.path) }
+
+        panel.goToHistory(1)
+
+        #expect(window.errors.count == 1 && panel.directory == b)
+        #expect(locations(panel) == [a, sub, b] && panel.history.index == 2 && panel.historyPosition == 2)
     }
 }
