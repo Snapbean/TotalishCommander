@@ -505,7 +505,8 @@ public enum Transfers {
         if source.isRemote { return true }
         let key: Set<URLResourceKey> = [.volumeIdentifierKey]
         let a = try? source.resourceValues(forKeys: key).volumeIdentifier
-        let b = try? (target.parentDirectory ?? target).resourceValues(forKeys: key).volumeIdentifier
+        // Resolved: a folder that is a symlink tells the volume the link is on, not the one it leads to.
+        let b = try? (target.parentDirectory ?? target).resolvingSymlinksInPath().resourceValues(forKeys: key).volumeIdentifier
         return a != nil && a?.isEqual(b) == true
     }
 

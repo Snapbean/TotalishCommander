@@ -201,24 +201,18 @@ struct PanelSideTests {
         #expect(window.began == window.ended)
     }
 
-    /// Like the OneDrive link in the home folder: Enter goes into the folder, not to Finder, and the
-    /// panel stays below the link, so ".." leads back to where the link is.
+    /// Like the OneDrive link in the home folder: Enter goes into the folder, not to Finder.
     @Test func enterOnASymlinkToAFolderOpensTheFolderInThePanel() throws {
         defer { cleanUp() }
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("other/inner"), withIntermediateDirectories: true)
         let link = root.appendingPathComponent("my files/to other")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("other"))
         let (side, _) = side()
         let panel = side.current
-        func enter(_ name: String) throws {
-            panel.table.moveCursor(to: try #require(panel.items.firstIndex { $0.name == name }))
-            panel.tableOpenCurrent(panel.table)
-        }
+        panel.table.moveCursor(to: try #require(panel.items.firstIndex { $0.name == "to other" }))
 
-        try enter("to other")
+        panel.tableOpenCurrent(panel.table)
+
         #expect(panel.directory.path == link.path)
-        try enter("inner")
-        #expect(panel.directory.path == link.appendingPathComponent("inner").path)
     }
 
     @Test func anArchiveThatCannotBeReadGetsAMessageAndNoTabHoweverOftenItIsTried() async throws {

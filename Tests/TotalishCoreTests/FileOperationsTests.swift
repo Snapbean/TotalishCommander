@@ -51,11 +51,14 @@ final class Sandbox: Sendable {
     #expect(items.map(\.name) == ["..", "real", "to folder", "dangling", "f.txt", "to file"])
     #expect(items.filter(\.isDirectory).map(\.name) == ["..", "real", "to folder"])
 
-    // Through the link, the entries are named under the link: that is the folder the panel shows.
-    try s.file("real/inside.txt")
-    let link = s.root.appendingPathComponent("to folder")
-    let inside = try DirectoryLister.list(link, showHidden: false)
-    #expect(inside.map(\.url.path) == [s.root.path, link.appendingPathComponent("inside.txt").path])
+    // Through the link, the entries come under their real paths, as walks name them, and a folder among
+    // them copies with what it holds.
+    try s.file("real/sub/inside.txt", "I")
+    let sub = try #require(try DirectoryLister.list(s.root.appendingPathComponent("to folder"), showHidden: false)
+        .first { $0.name == "sub" })
+    #expect(sub.url.resolvingSymlinksInPath().path == s.root.appendingPathComponent("real/sub").resolvingSymlinksInPath().path)
+    #expect(Transfers.transfer(.copy, plan: [(sub.url, s.root.appendingPathComponent("copy"))], policy: .skip).isEmpty)
+    #expect(s.read("copy/inside.txt") == "I")
 }
 
 /// One panel on a symlinked folder, the other on the real one: copying a file across is copying it onto

@@ -82,7 +82,7 @@ public enum DirectoryCompare {
         return !slash(a).hasPrefix(slash(b)) && !slash(b).hasPrefix(slash(a))
     }
 
-    /// A local folder by its real path, which is how a walk below it names what it holds.
+    /// A local folder by its real path, which is how its listing names what it holds.
     private static func resolved(_ url: URL) -> URL {
         url.isRemote ? url : url.resolvingSymlinksInPath()
     }
@@ -91,8 +91,7 @@ public enum DirectoryCompare {
     /// cancelling the task it runs in stops it. A folder that can't be read is an error, not an empty folder.
     /// Without `includeHidden`, names starting with a dot are left out on both sides.
     public static func compare(_ leftRoot: URL, _ rightRoot: URL, includeHidden: Bool) throws -> [Entry] {
-        // The walks list real paths, so the roots are the resolved ones.
-        try compare(left: try tree(leftRoot), in: resolved(leftRoot), right: try tree(rightRoot), in: resolved(rightRoot),
+        try compare(left: try tree(leftRoot), in: leftRoot, right: try tree(rightRoot), in: rightRoot,
                     includeHidden: includeHidden)
     }
 
@@ -103,9 +102,10 @@ public enum DirectoryCompare {
 
     /// The differences between two listings, in path order. A listing holds the entries below its root,
     /// at any depth; folders that exist on both sides are looked into, as far as the listings go.
-    /// Throws when a listing names something that is not below its root, by the same path.
+    /// Throws when a listing names something that is not below its root.
     public static func compare(left: [FileItem], in leftRoot: URL, right: [FileItem], in rightRoot: URL,
                                includeHidden: Bool = true) throws -> [Entry] {
+        let leftRoot = resolved(leftRoot), rightRoot = resolved(rightRoot)
         var entries: [Entry] = []
         walk("", leftRoot, rightRoot, try Listing(left, below: leftRoot, includeHidden),
              try Listing(right, below: rightRoot, includeHidden), into: &entries)
