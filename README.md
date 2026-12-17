@@ -80,12 +80,18 @@ listed when the transfer ends.
 cursor or marked, the dialog proposes a free name next to it (`name (2).txt`, the next number if that is
 taken) with the part before the extension selected: edit it, Return copies. With several marked files
 the dialog asks for a folder instead, read in the active panel's folder (`backup`, `backup/2026`, or any
-path F5 accepts); it is created if missing. From there on it is F5: an existing folder is merged, a name
-that is taken brings the same questions, and the copy runs in the queue with its progress bar, Pause and
-Cancel. Typing the file's own name keeps both, as pasting a file into its own folder does. Afterwards
-the cursor is on the new copy, or on the folder it went to (at the top of the list when the quick filter
-hides it); it stays where it is when the tab shows another folder by then. A folder marked together with
-the files is not copied into itself: it is reported, the rest is copied.
+path F5 accepts); it is created if missing. One file goes into a folder too when the answer ends in `/`
+(`backup/`, created if missing); without the slash `backup` is the copy's name. From there on it is F5:
+an existing folder is merged, a name that is taken brings the same questions, and the copy runs in the
+queue with its progress bar, Pause and Cancel. Typing the file's or folder's own name keeps both, under
+the name that was proposed, and so does another spelling of it where the volume ignores case (`A.txt`
+for `a.txt`): a file is never overwritten with itself, by ⇧F5 or by F5. The proposed name passes over
+every name in the folder, hidden files included; on a remote machine only over the names the panel
+lists, where a hidden file in the way brings the usual question. Afterwards the cursor is on the new
+copy, or on the folder it went to. It stays where it was when that entry is not listed (the copy failed,
+or the quick filter hides it) or when the tab shows another folder by then; after the answer Rename
+(keep both) it is on the file of the name you typed, not on the copy. A folder marked together with the
+files is not copied into itself: it is reported, the rest is copied.
 
 Copies and moves form a queue: they run one at a time in the order you started them, each with its own
 progress bar, and you keep working meanwhile. A transfer started while another runs is shown as Queued.
@@ -225,9 +231,9 @@ is. `..` or Backspace leads back to the folder that was searched. ⌘R, and ever
 that was deleted, moved or renamed is no longer listed, and nothing new is added, as the search is not run
 again. On a remote machine, files in a folder whose path is too long for `sftp` (about 2000 bytes) are left
 out. Copying or moving several files with the same name from different folders puts them into one target
-folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M, ⇧F5 (a copy would
-not be listed; Backspace leads to the folder, where it works) and
-⌥F5 are switched off, and so are F5 / F6 from the other panel, which have no target there, and ⇧F2 and ⌃S;
+folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M,
+⇧F5 (a copy would not be listed; Backspace leads to the folder, where it works) and ⌥F5 are switched
+off, and so are F5 / F6 from the other panel, which have no target there, and ⇧F2 and ⌃S;
 F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the
 results open in a new tab beside it (a moment later when the tab shows a remote folder or an archive,
 which is listed first). Results exist only in the tab they were fed to and are not restored
