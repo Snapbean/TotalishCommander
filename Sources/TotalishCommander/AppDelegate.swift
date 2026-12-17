@@ -159,6 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         commands.addItem(item("Open Terminal Here", #selector(MainWindowController.openTerminal(_:)), fkey: NSF9FunctionKey))
         commands.addItem(item("Run Command…", #selector(MainWindowController.focusCommandBar(_:)),
                               fkey: NSF9FunctionKey, modifiers: .shift))
+        commands.addItem(withTitle: "Edit Command History…", action: #selector(MainWindowController.editCommandHistory(_:)),
+                         keyEquivalent: "")
         let terminals = NSMenu()
         for app in Terminal.apps {
             terminals.addItem(withTitle: app.name, action: #selector(MainWindowController.chooseTerminalApp(_:)), keyEquivalent: "")

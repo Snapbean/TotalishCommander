@@ -45,6 +45,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private let historyAlive = OSAllocatedUnfairLock(initialState: true)
     /// The favorites (⌘D), in a plain-text file next to the visited folders.
     let favoritesFile: URL
+    let commandHistoryFile: URL
 
     private enum Keys {
         static let hidden = "showHidden"
@@ -54,6 +55,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     init(historyFile: URL = .applicationSupportDirectory.appendingPathComponent("TotalishCommander/visited-folders.txt")) {
         self.historyFile = historyFile
         favoritesFile = historyFile.deletingLastPathComponent().appendingPathComponent("favorites.txt")
+        commandHistoryFile = historyFile.deletingLastPathComponent().appendingPathComponent("command-history.txt")
         let defaults = UserDefaults.standard
         let home = FileManager.default.homeDirectoryForCurrentUser
         leftSide = PanelSide(Self.restoredTabs(left: true, fallback: home))
@@ -115,6 +117,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             ("F9", "Terminal", #selector(openTerminal(_:))),
         ])
         commandBar.onCommit = { [weak self] in self?.runCommand($0) }
+        commandBar.history = { [weak self] in self?.loadCommandHistory() ?? CommandHistory() }
 
         let content = NSView()
         for v in [split, progressList, commandBar, bar] {
@@ -371,7 +374,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         }
     }
 
-    private func openInEditor(_ url: URL) {
+    func openInEditor(_ url: URL) {
         guard let editor = NSWorkspace.shared.urlForApplication(toOpen: .plainText) else {
             return showError("No default text editor found.")
         }
