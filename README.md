@@ -97,17 +97,18 @@ but not out of the app. Files dragged in from Finder or another app are copied t
 archive or into search results, and nothing is moved out of an archive. It is also refused within one
 panel, and while the go-to list is open. The keyboard works as before.
 
-⌥⌘C (Edit → Copy Full Path, Finder's key for Copy as Pathname) puts the full paths of the marked files on
-the clipboard as plain text, ⌥⌘⇧C (Copy Name) their names. With nothing marked it is the file under the
-cursor, never `..`; marks hidden by the quick filter don't count, as for F5. There is one file per line, in
-the order the panel shows them, and no line break after the last one: a single file is just its path or
-name. A path is written the way the app shows and reads it: `/Users/mira/notes.txt` on this Mac,
-`workserver:/home/mira/notes.txt` on a remote machine, with the folder as the panel's header shows it (in
-a folder reached through a link that is the link's path, not the one it leads to). For a file inside an archive it is the archive's
-path followed by the path inside it, `/Users/mira/old.zip/docs/notes.txt`: no path a shell can open, but it
-says where the file is. In search results each file is copied with its own full path, and its name without
-the folder it is listed with. Only text is copied, not the files: those are ⌘C's. Both commands are
-switched off on `..` with nothing marked, and while the find window has the keyboard.
+⌥⌘C (Edit → Copy Full Path, or Paths for several files; Finder's key for Copy as Pathname) puts the full
+paths of the marked files on the clipboard as plain text, ⌥⌘⇧C (Copy Name, or Names) their names. With
+nothing marked it is the file under the cursor, never `..`; marks hidden by the quick filter don't count,
+as for F5. There is one file per line, in the order the panel shows them, and no line break after the
+last one: a single file is just its path or name. A path is written the way the app shows and reads it:
+`/Users/mira/notes.txt` on this Mac, `workserver:/home/mira/notes.txt` on a remote machine, with the
+folder as the panel's header shows it (in a folder reached through a link that is the link's path, not
+the one it leads to). For a file inside an archive it is the archive's path followed by the path inside
+it, `/Users/mira/old.zip/docs/notes.txt`: no path a shell can open, but it says where the file is. In
+search results each file is copied with its own full path, and its name without the folder it is listed
+with. Only text is copied, not the files: those are ⌘C's. Both commands are switched off on `..` with
+nothing marked, and while the find window has the keyboard.
 
 Each panel has tabs (menu Tabs). ⌘T opens the folder you are in once more, in a new tab right of the
 current one, with the cursor on the same file and the same sort order; from there the tab goes its own

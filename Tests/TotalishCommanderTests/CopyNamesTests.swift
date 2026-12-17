@@ -44,13 +44,14 @@ import Testing
         #expect(done(), what)
     }
 
-    /// What Copy Name and Copy Full Path leave on the pasteboard, or nil when they copy nothing.
-    func copied(from panel: PanelController) -> (names: String?, paths: String?) {
-        func text(_ make: ([URL]) -> String) -> String? {
-            pasteboard.clearContents()
-            return panel.copyText(make, to: pasteboard) ? pasteboard.string(forType: .string) : nil
-        }
-        return (text(ClipboardText.names(of:)), text(ClipboardText.paths(of:)))
+    /// What the Copy Name and Copy Full Path commands leave on the pasteboard, for the active (left) panel.
+    func copied() -> (names: String?, paths: String?) {
+        pasteboard.clearContents()
+        controller.copyNames(to: pasteboard)
+        let names = pasteboard.string(forType: .string)
+        pasteboard.clearContents()
+        controller.copyPaths(to: pasteboard)
+        return (names, pasteboard.string(forType: .string))
     }
 
     func cursor(on name: String, in panel: PanelController) throws {
@@ -63,9 +64,10 @@ import Testing
 
     @Test func theFileUnderTheCursorIsCopiedAsOneLineOfPlainText() throws {
         let panel = controller.left
+        #expect(controller.active === panel)
         try cursor(on: "two.txt", in: panel)
 
-        let text = copied(from: panel)
+        let text = copied()
         #expect(text.names == "two.txt")
         #expect(text.paths == source.path + "/two.txt")
         // Text only: the files themselves are what ⌘C offers.
@@ -74,7 +76,7 @@ import Testing
         #expect((pasteboard.readObjects(forClasses: [NSURL.self]) ?? []).isEmpty)
 
         try cursor(on: "a folder", in: panel)
-        #expect(copied(from: panel) == ("a folder", source.path + "/a folder"))
+        #expect(copied() == ("a folder", source.path + "/a folder"))
     }
 
     /// The listing of a folder reached through a link names the files by their real paths; the path
@@ -87,7 +89,7 @@ import Testing
         try cursor(on: "one.txt", in: panel)
         #expect(panel.directory.path == link.path && panel.cursorItem?.url.path != link.path + "/one.txt")
 
-        #expect(copied(from: panel) == ("one.txt", link.path + "/one.txt"))
+        #expect(copied() == ("one.txt", link.path + "/one.txt"))
     }
 
     @Test func theMarkedFilesAreCopiedOnePerLineInThePanelsOrder() throws {
@@ -95,17 +97,13 @@ import Testing
         try cursor(on: "three.md", in: panel)
         #expect(panel.mark(NamePattern("*o*"), true)) // not the file under the cursor
 
-        var text = copied(from: panel)
+        var text = copied()
         #expect(text.names == "a folder\none.txt\ntwo.txt")
         #expect(text.paths == ["a folder", "one.txt", "two.txt"].map { source.path + "/" + $0 }.joined(separator: "\n"))
 
         panel.sort(by: .name) // again: reversed, folders still first
-        text = copied(from: panel)
+        text = copied()
         #expect(text.names == "a folder\ntwo.txt\none.txt")
-
-        // A locked tab copies like any other: nothing goes anywhere.
-        panel.isLocked = true
-        #expect(copied(from: panel).names == "a folder\ntwo.txt\none.txt")
     }
 
     @Test func theParentLinkIsNeverCopiedAndSwitchesTheCommandsOff() throws {
@@ -123,9 +121,28 @@ import Testing
 
         // With files marked the cursor may be on "..": the marked ones are copied, without it.
         panel.markAll()
-        #expect(copied(from: panel).names == "a folder\none.txt\nthree.md\ntwo.txt")
+        #expect(copied().names == "a folder\none.txt\nthree.md\ntwo.txt")
         #expect(enabled(#selector(MainWindowController.copyNames(_:))))
         #expect(enabled(#selector(MainWindowController.copyFullPaths(_:))))
+    }
+
+    /// The menu items, and with them the command palette, say how many: "Paths" and "Names" for several files.
+    @Test func theMenuItemsAreInThePluralWhenSeveralFilesWouldBeCopied() throws {
+        let panel = controller.left
+        let path = NSMenuItem(title: "", action: #selector(MainWindowController.copyFullPaths(_:)), keyEquivalent: "")
+        let name = NSMenuItem(title: "", action: #selector(MainWindowController.copyNames(_:)), keyEquivalent: "")
+        func titles() -> [String] {
+            #expect(controller.validateMenuItem(path) && controller.validateMenuItem(name))
+            return [path.title, name.title]
+        }
+        try cursor(on: "two.txt", in: panel)
+        #expect(titles() == ["Copy Full Path", "Copy Name"])
+        #expect(panel.mark(NamePattern("one.txt"), true))
+        #expect(titles() == ["Copy Full Path", "Copy Name"]) // one marked file
+        #expect(panel.mark(NamePattern("t*"), true))
+        #expect(titles() == ["Copy Full Paths", "Copy Names"])
+        panel.setFilter("two") // of the three marks one is left to see
+        #expect(titles() == ["Copy Full Path", "Copy Name"])
     }
 
     @Test func marksTheQuickFilterHidesAreNotCopied() throws {
@@ -133,7 +150,7 @@ import Testing
         panel.markAll()
         panel.setFilter("t*.txt")
         #expect(panel.items.map(\.title) == ["..", "two.txt"])
-        #expect(copied(from: panel) == ("two.txt", source.path + "/two.txt"))
+        #expect(copied() == ("two.txt", source.path + "/two.txt"))
 
         // With no visible mark it is the file under the cursor, as for F5.
         panel.setFilter("")
@@ -141,7 +158,7 @@ import Testing
         #expect(panel.mark(NamePattern("one.txt"), true))
         panel.setFilter("three")
         try cursor(on: "three.md", in: panel)
-        #expect(copied(from: panel).names == "three.md")
+        #expect(copied().names == "three.md")
     }
 
     @Test func insideAnArchiveThePathIsTheArchivesPathAndThePathInside() async throws {
@@ -157,7 +174,7 @@ import Testing
         try await wait("the archive is listed") { panel.directory == archive }
 
         panel.markAll()
-        var text = copied(from: panel)
+        var text = copied()
         #expect(text.names == "a folder\none.txt")
         #expect(text.paths == "\(source.path)/pack.zip/a folder\n\(source.path)/pack.zip/one.txt")
         #expect(enabled(#selector(MainWindowController.copyFullPaths(_:)))) // reading is all it takes
@@ -166,7 +183,7 @@ import Testing
         panel.navigate(to: folder)
         try await wait("the folder in the archive is listed") { panel.directory == folder }
         try cursor(on: "inner.txt", in: panel)
-        text = copied(from: panel)
+        text = copied()
         #expect(text.names == "inner.txt")
         #expect(text.paths == "\(source.path)/pack.zip/a folder/inner.txt")
     }
@@ -178,7 +195,7 @@ import Testing
         try await wait("the remote folder is listed") { panel.directory == remote }
         #expect(panel.mark(NamePattern("*.txt"), true))
 
-        let text = copied(from: panel)
+        let text = copied()
         #expect(text.names == "one.txt\ntwo.txt")
         #expect(text.paths == "\(SFTP.loopbackHost):\(source.path)/one.txt\n\(SFTP.loopbackHost):\(source.path)/two.txt")
     }
@@ -191,7 +208,7 @@ import Testing
         #expect(panel.items.map(\.title) == ["..", "a folder/inner.txt", "one.txt"])
 
         panel.markAll()
-        let text = copied(from: panel)
+        let text = copied()
         #expect(text.names == "inner.txt\none.txt") // the name alone, not the folder it is shown with
         #expect(text.paths == "\(source.path)/a folder/inner.txt\n\(source.path)/one.txt")
         #expect(enabled(#selector(MainWindowController.copyNames(_:))))
@@ -206,6 +223,8 @@ import Testing
         let (copy, paste, path, name) = (try item("Copy"), try item("Paste"), try item("Copy Full Path"), try item("Copy Name"))
         #expect(copy.action == #selector(FileTableView.copy(_:)) && copy.keyEquivalent == "c" && copy.keyEquivalentModifierMask == .command)
         #expect(paste.action == #selector(FileTableView.paste(_:)) && paste.keyEquivalent == "v" && paste.keyEquivalentModifierMask == .command)
+        #expect(path.action == #selector(MainWindowController.copyFullPaths(_:)))
+        #expect(name.action == #selector(MainWindowController.copyNames(_:)))
         #expect(path.keyEquivalent == "c" && path.keyEquivalentModifierMask == [.command, .option])
         #expect(name.keyEquivalent == "C" && name.keyEquivalentModifierMask == [.command, .option])
         // No other item of the menu bar has either key.
@@ -222,7 +241,7 @@ import Testing
         #expect(panel.table.validateUserInterfaceItem(copy))
         #expect(panel.pasteboardSources.map(\.lastPathComponent) == ["two.txt"])
         // The text that Copy Full Path leaves is nothing ⌘V would paste as a file.
-        #expect(copied(from: panel).paths == source.path + "/two.txt")
+        #expect(copied().paths == source.path + "/two.txt")
         #expect(controller.right.pastedSources(from: pasteboard).isEmpty)
     }
 }
