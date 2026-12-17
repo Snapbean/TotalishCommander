@@ -39,14 +39,14 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F3 | Quick Look the file under the cursor (follows the cursor; F3/Esc closes). Inside an archive the preview does not follow by itself: F3 shows the file the cursor is on, Esc closes |
 | F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per tab |
-| F5 | Copy marked files (or file under cursor) to the other panel |
+| F5 | Copy marked files (or file under cursor) to the other panel; into a zip archive when that panel is inside one |
 | ⌥F5 | Pack marked files (or file under cursor) into a new zip archive in the other panel |
-| F6 | Move to the other panel |
+| F6 | Move to the other panel; into a zip archive when that panel is inside one |
 | ⇧F6 | Rename |
 | ⌃M | Multi-rename the marked files (or the file under the cursor) by a rule, with a preview |
 | ⌘Z | Undo the last multi-rename |
-| F7 | New folder (`a/b/c` creates nested folders) |
-| F8, ⌘⌫ | Move to Trash (remote: delete permanently) |
+| F7 | New folder (`a/b/c` creates nested folders); inside a zip archive, a folder in it |
+| F8, ⌘⌫ | Move to Trash (remote, and inside a zip archive: delete permanently) |
 | ⌥F7 | Find files below the active panel's folder, by name and by the text they contain |
 | ⌘⇧F | Feed the search results to the active panel: a list of the found files to mark, view, edit, copy, move and delete |
 | ⌘. | Stop the search, the comparison for Synchronize and the folder-size calculations; with none running, cancel the most recent copy/move (or click Cancel on its progress bar); with no transfer running or queued either, the most recent command-bar command |
@@ -92,8 +92,8 @@ the drop is the answer. From there on it is F5 / F6: the same questions about ex
 queue and progress bars. Dropped in Finder or another app, the files are offered as file URLs, to copy
 only; files on a remote machine or inside an archive have none, so they can be dragged to the other panel
 but not out of the app. Files dragged in from Finder or another app are copied to the panel, or moved with
-⌘ where that app allows it. A drop is refused where F5 / F6 are switched off: nothing is dropped into an
-archive or into search results, and nothing is moved out of an archive. It is also refused within one
+⌘ where that app allows it. A drop is refused where F5 / F6 are switched off: nothing is dropped into
+search results or into an archive that is no zip, and nothing is moved out of an archive. It is also refused within one
 panel, and while the go-to list is open. The keyboard works as before.
 
 Each panel has tabs (menu Tabs). ⌘T opens the folder you are in once more, in a new tab right of the
@@ -144,9 +144,45 @@ the archive several times the last one counts. Not copied out, and reported with
 are not UTF-8 (old zips with umlauts), two names marked together that differ only in upper and lower
 case, hard links whose target is missing from the archive, and encrypted files.
 
-Archives are read-only: nothing is added to, changed in or deleted from an existing archive. Inside one,
-F4, F6, ⇧F6, ⌃M, F7 and F8 are switched off, and so are F5 / F6 when the other panel shows the
-inside of an archive; ⌘⌫ and the buttons of the function-key bar say why instead of acting. Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
+A zip archive can be changed; every other archive (tar and its compressed forms, 7z) is read-only.
+With the other panel inside a zip, F5 and F6 (and a drop, and ⌘V) put the marked files and folders into
+the folder of the archive shown there, from a folder on this Mac, from a remote machine (downloaded
+first), out of search results or out of another archive (F5 only). The dialog proposes the path inside
+the archive (`/Users/mira/a.zip/docs/`); a relative path typed there stays inside the archive, and a new
+name copies a single file under that name. Entries that exist are asked about like existing files:
+Overwrite, Overwrite if Newer, Skip, Rename, Cancel, with Apply to all; folders merge. F6 removes the
+sources only once the changed archive is in place. Inside a zip, F8 deletes the marked entries, a folder
+with everything in it: it asks once, and there is no Trash for them, they are gone from the archive
+(the menu item reads Delete Permanently…). F7 creates a folder in the archive (`a/b/c` creates nested
+ones). Symbolic links are added as links.
+
+Every such change runs in the transfer queue, with progress, Pause and Cancel. The files to add are
+first collected in a hidden folder next to the archive (cloned on the same volume, copied or downloaded
+otherwise), then `/usr/bin/zip` writes the changed archive there as a new file, and that file takes the
+place of the archive in one step when it is complete. A change that is cancelled or fails leaves the
+archive exactly as it was and nothing beside it; so does one whose archive was changed by something else
+in the meantime. Only if the app is force-quit or crashes in the middle can the hidden folder
+(`.tc-archive-…`) stay behind next to the archive, which is untouched then too; delete it by hand. The
+entries that are not replaced or deleted are copied over as they are, not packed again. The new file
+gets the permissions of the old one; its owner, access control list, extended attributes (Finder tags)
+and creation date are not carried over. An archive that is protected against writing is not changed,
+and of a symbolic link to a zip the file it points at is changed, the link stays. When the change is
+done, the panel shows the archive again at the same folder inside it, with the cursor on what was added,
+or on the neighbour of what was deleted.
+
+Not possible inside a zip either: F4, ⇧F6, ⌃M, moving files out with F6 (copy them out with F5, then
+delete them with F8) and ⌥F5. Inside any other archive F6, F7 and F8 are switched off as well, and so
+are F5 / F6 when the other panel shows the inside of one; ⌘⌫ and the buttons of the function-key bar say
+why instead of acting. Names are taken as they are: `*`, `?`, `[` and a leading `-` mean nothing
+special. Refused with a message, and nothing is changed: a name with a line break or another control
+character, a path with `..` in it or one that leads through a file of the archive, and replacing or
+deleting an entry the archive stores under a name `zip` does not find again (`./a.txt`, `/a.txt`, or a
+name that is not UTF-8). Also refused, with the sources kept: two files of one transfer that would
+land on the same name in the same folder of the archive, and a folder holding two names that differ
+only in upper and lower case (`README.md` and `Readme.md` from a disk that tells them apart, unless the
+archive is on such a disk itself): add those one at a time. Overwrite if Newer compares with an entry to the minute, the precision of an
+archive's listing. Entries that are not listed (see above) are left in the archive untouched.
+Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
 is inside an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
 this Mac only: Return on an archive on a remote machine asks you to copy it here first.
 
@@ -154,7 +190,8 @@ this Mac only: Return on an archive on a remote machine asks you to copy it here
 `.zip` in the other panel, named after the single file or after the folder the marked files are in; change
 the path or name as you like. A name that does not end in `.zip` gets that ending. Packing runs in the
 transfer queue like a copy. The archive appears only when it is complete, so a cancelled or failed pack
-leaves nothing behind; if the name is taken by a file you are asked whether to replace it, and a folder
+leaves nothing behind; if the name is taken by a file you are asked whether to replace it (Pack… always
+writes a new archive; to add to an existing zip, open it in the other panel and copy into it), and a folder
 of that name is never replaced. Both panels must show folders on this Mac;
 otherwise Pack… is switched off.
 
@@ -304,9 +341,9 @@ The command palette (⌘K) lists everything in the menu bar, so every action and
 without this table. Matching is fuzzy: the letters you type must occur in that order, in the action's name or
 its menu (`mt` → Move to Trash…, `sbs` → Sort by Size, `dark` → Appearance › Dark). ↑/↓ pick another match,
 Return runs it, Esc closes. Shortcuts are written with the menu's symbols (⇥ Tab, ↩ Return). Actions that don't
-apply right now are greyed out (Rename… on `..`, New Folder… inside an archive, Close Tab with a single tab,
+apply right now are greyed out (Rename… on `..` and inside an archive, Close Tab with a single tab,
 Cancel Transfer with nothing running) or renamed (Move to Trash… becomes Delete Permanently… on a remote
-panel, Lock Tab becomes Unlock Tab on a locked one); of equally good matches the ones that can be run come
+panel and inside an archive, Lock Tab becomes Unlock Tab on a locked one); of equally good matches the ones that can be run come
 first. The palette is switched off while another sheet is open or the find window has the keyboard.
 
 View → Appearance switches between System (follow macOS), Light and Dark; the choice is remembered.

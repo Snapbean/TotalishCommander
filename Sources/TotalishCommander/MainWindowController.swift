@@ -297,14 +297,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     private func transfer(_ kind: TransferKind) {
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
-        if refusesChange(in: inactive) || refusesResults(in: inactive) || (kind == .move && refusesChange(in: active)) { return }
+        if refusesChange(in: inactive, zip: true) || refusesResults(in: inactive)
+            || (kind == .move && refusesChange(in: active)) { return }
         let verb = kind == .copy ? "Copy" : "Move"
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
         guard let input = Dialogs.prompt(title: "\(verb) \(what) to:", value: inactive.directory.displayPath + "/",
                                          confirm: verb) else { return }
         // The dialog shows the target panel's path, so read the input on that panel's machine:
         // "/Users/…" typed while the active panel is remote still means this Mac when the target is local.
-        transfer(kind, sources, to: Location.parse(input, relativeTo: inactive.directory), from: origin)
+        transfer(kind, sources, to: Location.parseTarget(input, relativeTo: inactive.directory), from: origin)
     }
 
     /// Copies or moves `sources` to `destination` in the transfer queue, after asking about the files that
@@ -326,8 +327,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
                 return
             }
             guard let choices = Transfers.resolve(conflicts, ask: Dialogs.askConflict) else { return }
+            // Into an archive: the cursor of the panel that shows the folder goes to what was added there.
+            var added: String?
+            if let target = plan.first?.target, target.isArchive, target.parentDirectory == origin.other?.directory,
+               choices[target].map({ $0.policy == .overwrite || $0.policy == .overwriteIfNewer }) ?? true {
+                added = target.lastPathComponent
+            }
             enqueue(kind, plan: plan, choices: choices,
-                    title: "\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …", from: origin)
+                    title: "\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …",
+                    otherFocus: added, from: origin)
         }
     }
 
@@ -337,14 +345,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// job waits or runs are skipped and reported. `origin` is the tabs it was started in, when those
     /// may no longer be the shown ones.
     func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictChoice] = [:], title: String,
-                 from origin: Origin? = nil) {
-        enqueue(title: title, from: origin) { progress in
+                 otherFocus: String? = nil, from origin: Origin? = nil) {
+        enqueue(title: title, otherFocus: otherFocus, from: origin) { progress in
             Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices, progress: progress)
         }
     }
 
     /// Runs `work` as a job in the transfer queue, see above; it must follow the progress it is given.
-    func enqueue(title: String, from origin: Origin? = nil,
+    /// Afterwards the cursor goes to `focus` in the panel it was started in and to `otherFocus` in the other one.
+    func enqueue(title: String, focus: String? = nil, otherFocus: String? = nil, from origin: Origin? = nil,
                  work: @escaping @Sendable (TransferProgress) -> [TransferError]) {
         let activity = beginActivity(title)
         let origin = origin ?? self.origin
@@ -353,7 +362,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             guard let self, let queued else { return }
             endActivity(activity)
             progressList.finish(queued)
-            if queued.started { finish(errors, from: origin) } // cancelled before it ran: nothing changed
+            // Cancelled before it ran: nothing changed.
+            if queued.started { finish(errors, focus: focus, otherFocus: otherFocus, from: origin) }
         })
         queued = job
         progressList.add(title: title, job: job, queue: transfers)
@@ -403,11 +413,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     }
 
     @objc func makeDirectory(_ sender: Any?) {
-        if refusesChange(in: active) || refusesResults(in: active) { return }
+        if refusesChange(in: active, zip: true) || refusesResults(in: active) { return }
         guard let name = Dialogs.prompt(title: "New folder:", value: "", confirm: "Create"), !name.isEmpty else { return }
-        let url = Location.parse(name, relativeTo: active.directory)
+        let url = Location.parseTarget(name, relativeTo: active.directory)
         // For nested paths like "a/b", focus the first component.
         let focus = name.hasPrefix("/") ? nil : name.split(separator: "/").first.map(String.init)
+        if url.isArchive {
+            // The archive is written anew: in the queue, like every change of one.
+            return enqueue(title: "Creating \(url.displayPath) …", focus: focus) { Archive.makeDirectory(url, progress: $0) }
+        }
         run("Creating \(url.displayPath) …", focus: focus) {
             do {
                 try Transfers.makeDirectory(url)
@@ -421,9 +435,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     @objc func deleteFiles(_ sender: Any?) {
         let sources = active.selectedSources
         guard !sources.isEmpty else { return NSSound.beep() }
-        if refusesChange(in: active) { return }
+        if refusesChange(in: active, zip: true) { return }
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
-        if let host = sources.first(where: \.isRemote)?.host {
+        if active.directory.isArchive {
+            deleteEntries(sources, what)
+        } else if let host = sources.first(where: \.isRemote)?.host {
             guard Dialogs.confirm(title: "Permanently delete \(what) on \(host)?",
                                   message: "Remote machines have no Trash. This can't be undone.",
                                   confirm: "Delete", destructive: true) else { return }
@@ -620,13 +636,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// After a file operation: shows what changed in both panels and reports errors. The marks that go
     /// and the cursor that moves to `focus` are those of the tabs it was started in (`origin`), also
     /// when other tabs are shown by now.
-    func finish(_ errors: [TransferError], focus: String? = nil, from origin: Origin) {
+    func finish(_ errors: [TransferError], focus: String? = nil, otherFocus: String? = nil, from origin: Origin) {
         origin.active?.clearVisibleMarks()
         origin.other?.clearVisibleMarks()
         origin.active?.reload(focus: focus)
         // The target tab also when it is in the background: a remote one is not listed again when it is picked.
-        if let other = origin.other, other !== left, other !== right { other.reload() }
-        for panel in [left, right] where panel !== origin.active { panel.reload() }
+        if let other = origin.other, other !== left, other !== right { other.reload(focus: otherFocus) }
+        for panel in [left, right] where panel !== origin.active { panel.reload(focus: panel === origin.other ? otherFocus : nil) }
         report(errors)
     }
 
@@ -815,8 +831,9 @@ extension MainWindowController: NSMenuItemValidation {
         case #selector(moveFiles(_:)):
             return applies(.move) && active.hasSelectedSources
         case #selector(deleteFiles(_:)):
-            // There is no Trash over SFTP, also not for the results of a search on a remote machine.
-            menuItem.title = active.directory.diskFolder.isRemote ? "Delete Permanently…" : "Move to Trash…"
+            // There is no Trash over SFTP, also not for the results of a search on a remote machine, and none in an archive.
+            menuItem.title = active.directory.diskFolder.isRemote || active.directory.isArchive ? "Delete Permanently…"
+                                                                                               : "Move to Trash…"
             return applies(.delete) && active.hasSelectedSources
         case #selector(editFile(_:)):
             return applies(.edit) && active.cursorItem.map { !$0.isDirectory } ?? false

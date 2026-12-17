@@ -44,4 +44,5 @@ jobs:
             --skip 'localCopyPausesMidFile' \
             --skip 'localCopyOfASourceReplacedDuringThePauseIsDiscarded' \
             --skip 'copyOutOfAnArchivePausesAndCancelsMidFile' \
-            --skip 'packCancelledMidFileLeavesNothing'
+            --skip 'packCancelledMidFileLeavesNothing' \
+            --skip 'addingToAZipPausesAndCancelsMidFile'

@@ -185,42 +185,92 @@ import Testing
         return Dictionary(PaletteCommand.all(in: menu).map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    private func pack(_ arguments: [String], with tool: String, in folder: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/" + tool)
+        process.arguments = arguments
+        process.currentDirectoryURL = folder
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
+    /// F5 into a zip that the other panel shows: added as a job in the queue, after which that panel shows
+    /// the archive anew, at the folder inside it where it was, with the cursor on what was added.
+    @Test func copyingIntoAZipShowsItThereWithTheCursorOnWhatWasAdded() async throws {
+        let source = root.appendingPathComponent("source"), target = root.appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: target.appendingPathComponent("docs"), withIntermediateDirectories: true)
+        for name in ["a.txt", "z.txt"] { try Data("x".utf8).write(to: target.appendingPathComponent("docs/" + name)) }
+        try pack(["-q", "-r", "pack.zip", "docs"], with: "zip", in: target)
+        try Data("new".utf8).write(to: source.appendingPathComponent("new.txt"))
+        let docs = URL.archive(target.appendingPathComponent("pack.zip"), path: "docs")
+        let shown = controller.right
+        shown.navigate(to: docs)
+        try await wait("the archive is listed") { shown.directory == docs && shown.items.count == 3 }
+        #expect(shown.cursorItem?.isParentLink == true && controller.active === controller.left)
+
+        // What the copy dialog proposes for that panel leads into the archive.
+        let typed = Location.parseTarget(docs.displayPath + "/", relativeTo: docs)
+        #expect(typed == docs)
+        controller.transfer(.copy, [source.appendingPathComponent("new.txt")], to: typed, from: controller.origin)
+
+        try await wait("the file is in the archive") { shown.items.map(\.name) == ["..", "a.txt", "new.txt", "z.txt"] }
+        #expect(shown.directory == docs && shown.cursorItem?.name == "new.txt")
+        #expect(controller.transfers.jobs.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).sorted() == ["docs", "pack.zip"])
+        #expect(FileManager.default.fileExists(atPath: source.appendingPathComponent("new.txt").path))
+    }
+
     /// The palette runs nothing that menu validation has switched off: inside an archive that is
-    /// everything that would change it.
+    /// everything that would change it, and inside a zip everything but deleting and new folders.
     @Test func thePaletteDoesNotRunWhatAnArchiveSwitchesOff() async throws {
         let source = root.appendingPathComponent("source")
         for name in ["a.txt", "b.txt"] { try Data("x".utf8).write(to: source.appendingPathComponent(name)) }
-        let zip = Process()
-        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-        zip.arguments = ["-q", "pack.zip", "a.txt", "b.txt"]
-        zip.currentDirectoryURL = source
-        try zip.run()
-        zip.waitUntilExit()
+        try pack(["-q", "pack.zip", "a.txt", "b.txt"], with: "zip", in: source)
+        try pack(["-czf", "pack.tar.gz", "a.txt", "b.txt"], with: "tar", in: source)
+        try Data("x".utf8).write(to: root.appendingPathComponent("target/other.txt"))
+        controller.right.reload()
+        controller.right.table.moveCursor(to: 1)
         let panel = controller.left
-        let readOnly = ["New Folder…", "Move to Trash…", "Rename…", "Multi-Rename…"]
+        let changing = ["New Folder…", "Move to Trash…", "Rename…", "Multi-Rename…", "Edit", "Move…"]
 
-        // In a folder, with the cursor on a file and files marked, the four can run …
+        // In a folder, with the cursor on a file and files marked, they can run …
         panel.reload()
         panel.markAll()
         panel.table.moveCursor(to: 1)
         var commands = palette()
-        for title in readOnly { #expect(commands[title]?.enabled == true, "\(title)") }
+        for title in changing { #expect(commands[title]?.enabled == true, "\(title)") }
 
         // … inside an archive, in the same state, they cannot: listed, but switched off, and not run.
-        let archive = URL.archive(source.appendingPathComponent("pack.zip"))
-        panel.navigate(to: archive)
-        try await wait("the archive is listed") { panel.directory == archive }
-        panel.markAll()
-        panel.table.moveCursor(to: 1)
-        #expect(panel.selectedSources.count == 2 && panel.cursorItem?.name == "a.txt")
-        commands = palette()
-        for title in readOnly {
-            let command = try #require(commands[title], "\(title)")
-            #expect(!command.enabled && command.target as AnyObject? === controller, "\(title)")
-            #expect(!command.run(), "\(title)") // had it run, it would have asked or said something: a modal dialog
+        // Inside a zip, entries are deleted (for good: there is no Trash) and folders created.
+        var archive = source
+        for (name, possible) in [("pack.tar.gz", []), ("pack.zip", ["New Folder…", "Delete Permanently…"])] {
+            archive = URL.archive(source.appendingPathComponent(name))
+            panel.navigate(to: archive)
+            try await wait("the archive is listed") { panel.directory == archive }
+            panel.markAll()
+            panel.table.moveCursor(to: 1)
+            #expect(panel.selectedSources.count == 2 && panel.cursorItem?.name == "a.txt")
+            commands = palette()
+            for title in changing.map({ $0 == "Move to Trash…" ? "Delete Permanently…" : $0 }) {
+                let command = try #require(commands[title], "\(title) in \(name)")
+                #expect(command.target as AnyObject? === controller, "\(title) in \(name)")
+                #expect(command.enabled == possible.contains(title), "\(title) in \(name)")
+                // Had it run, it would have asked or said something: a modal dialog.
+                if !command.enabled { #expect(!command.run(), "\(title) in \(name)") }
+            }
+            #expect(commands["Move to Trash…"] == nil)
+            // Files are copied out of both, and into the zip from the other panel.
+            #expect(commands["Copy…"]?.enabled == true, "\(name)")
+            controller.panelDidBecomeActive(controller.right)
+            #expect(controller.active === controller.right && controller.right.cursorItem?.name == "other.txt")
+            #expect(palette()["Copy…"]?.enabled == (name == "pack.zip") && palette()["Move…"]?.enabled == (name == "pack.zip"))
+            #expect(palette()["Pack…"]?.enabled == false)
+            controller.panelDidBecomeActive(panel)
         }
         #expect(panel.directory == archive && panel.items.map(\.name) == ["..", "a.txt", "b.txt"])
-        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: source.path)) == ["a.txt", "b.txt", "pack.zip"])
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: source.path))
+            == ["a.txt", "b.txt", "pack.zip", "pack.tar.gz"])
 
         // What is switched on does run, through the same call.
         let invert = try #require(commands["Invert Selection"])
