@@ -100,6 +100,48 @@ import Testing
         return arrived
     }
 
+    /// The longest command sftp reads in one piece is 2046 bytes and a line break. A longer one would be
+    /// cut, and its rest run as the next command, on this Mac if it starts with "!".
+    @Test func commandsTooLongForSFTPAreRefusedBeforeAnythingRuns() throws {
+        let s = try Sandbox()
+        func command(_ length: Int) -> String { "-ls \"/" + String(repeating: "a", count: length - 7) + "\"" }
+        let last = "!touch '\(s.root.path)/ran'"
+
+        #expect(command(2046).utf8.count == 2046)
+        try SFTP.run(SFTP.loopbackHost, [command(2046), last])
+        #expect(s.exists("ran")) // sftp took it as one command and went on to the next
+
+        try FileManager.default.removeItem(at: s.root.appendingPathComponent("ran"))
+        #expect(throws: SFTPError.self) { try SFTP.run(SFTP.loopbackHost, [last, self.longer(command(2046))]) }
+        // Bytes count, not characters.
+        #expect(throws: SFTPError.self) {
+            try SFTP.run(SFTP.loopbackHost, [last, "-ls \"/" + String(repeating: "ö", count: 1100) + "\""])
+        }
+        #expect(!s.exists("ran"))
+    }
+
+    private func longer(_ command: String) -> String { command.dropLast() + "a\"" }
+
+    @Test func anOverlongRemotePathRunsNothingOnThisMac() throws {
+        let s = try Sandbox()
+        let touch = "touch \(s.root.path)/PWNED"
+        func path(after command: String) -> URL {
+            .remote(host: SFTP.loopbackHost, path: hostilePath(below: s.root.path, command: touch, at: 2047 - command.utf8.count))
+        }
+        // "-mkdir" goes on after an error, like the listing of search results.
+        #expect(throws: SFTPError.self) { try SFTP.makeDirectory(path(after: #"-mkdir ""#)) }
+        let file = try s.file("a.txt")
+        let item = try #require(try Transfers.item(at: file))
+        #expect(throws: SFTPError.self) {
+            try SFTP.upload([FileCopy(from: file, to: path(after: #"-mkdir ""#).child("a.txt"), size: item.size, modified: item.modified)],
+                            creating: [path(after: #"-mkdir ""#)], host: SFTP.loopbackHost, progress: TransferProgress())
+        }
+        // Too long to ask about is not the same as "not there".
+        #expect(throws: SFTPError.self) { try SFTP.isDirectory(path(after: #"cd ""#)) }
+        #expect(throws: SFTPError.self) { try SFTP.list(path(after: #"ls -lan ""#), showHidden: true) }
+        #expect(!s.exists("PWNED"))
+    }
+
     @Test func pausedUploadResumesWithoutSendingTheBeginningAgain() throws {
         let s = try Sandbox()
         let source = s.root.appendingPathComponent("src/big 'file' & co.bin")

@@ -159,10 +159,11 @@ of that name is never replaced. Both panels must show folders on this Mac;
 otherwise Pack… is switched off.
 
 A file or folder with a line break in its name cannot be copied to or from a remote machine: the copy is
-refused with a message. Symbolic links are not sent to a remote machine, from a folder or out of an
-archive: SFTP would send the file a link points at instead. Each is listed when the transfer ends, and
-the other files are copied. A link that is not sent replaces nothing at the target, and a move leaves it
-where it is, in its folder.
+refused with a message. The same goes for a path that is too long for `sftp`, which takes about 2000
+bytes per command, for a copy the paths of source and target together. Symbolic links are not sent to a
+remote machine, from a folder or out of an archive: SFTP would send the file a link points at instead.
+Each is listed when the transfer ends, and the other files are copied. A link that is not sent replaces
+nothing at the target, and a move leaves it where it is, in its folder.
 
 Patterns ignore case; `*` stands for any run of characters, `?` for exactly one, and `;` separates
 several patterns (`*.jpg;*.png`). Spaces inside a pattern count, so `my file*` needs no quotes; spaces
@@ -210,7 +211,8 @@ sorting, Space on a folder, Return, F3, F4, F5, F6, ⇧F6 and F8 work as in a fo
 filter go by the file's name, not by the folder shown in front of it, and ⇧F6 renames the file where it
 is. `..` or Backspace leads back to the folder that was searched. ⌘R, and every command that changes files, looks the files up again: one
 that was deleted, moved or renamed is no longer listed, and nothing new is added, as the search is not run
-again. Copying or moving several files with the same name from different folders puts them into one target
+again. On a remote machine, files in a folder whose path is too long for `sftp` (about 2000 bytes) are left
+out. Copying or moving several files with the same name from different folders puts them into one target
 folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M and
 ⌥F5 are switched off, and so are F5 / F6 from the other panel, which have no target there, and ⇧F2 and ⌃S;
 F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the

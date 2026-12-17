@@ -52,7 +52,20 @@ public enum SFTP {
         return sshOptions + ["--", host] // "--": a host is never read as an option
     }
 
-    /// Runs sftp batch commands against `host` and returns stdout.
+    /// sftp reads a batch into a buffer of 2048 bytes, line break and end included. It cuts a longer line
+    /// and runs the rest as a command of its own ("!…" runs on this Mac).
+    private static let longestCommand = 2046
+
+    /// Whether sftp reads `command` in one piece.
+    static func fits(_ command: String) -> Bool { command.utf8.count <= longestCommand }
+
+    private static func checkLength(_ commands: [String]) throws {
+        guard let long = commands.first(where: { !fits($0) }) else { return }
+        let path = long.drop { $0 != "\"" }.dropFirst().prefix(100)
+        throw SFTPError(message: "The path \"\(path)…\" is too long to be sent over SFTP.")
+    }
+
+    /// Runs sftp batch commands against `host` and returns stdout. None is run when one of them is too long.
     /// `onCommand` is called as each command starts (sftp echoes "sftp> <command>" in batch mode).
     @discardableResult
     /// Cancelling or pausing `progress` terminates the sftp process, which stops the batch and leaves
@@ -60,6 +73,7 @@ public enum SFTP {
     /// upload as done and goes on with the next command.)
     static func run(_ host: String, _ commands: [String], progress: TransferProgress? = nil,
                     onCommand: ((Int) -> Void)? = nil) throws -> String {
+        try checkLength(commands)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
         process.arguments = ["-q", "-b", "-"] + connection(to: host)
@@ -203,6 +217,7 @@ public enum SFTP {
 
     public static func isDirectory(_ url: URL) throws -> Bool {
         let command = "cd \(try quote(url.remotePath))"
+        try checkLength([command]) // not an answer of the server
         do {
             try run(url.host!, [command])
             return true

@@ -165,8 +165,10 @@ public struct FileSearch: Sendable {
         if root.isRemote {
             let wanted = Set(found)
             let folders = Array(Set(found.compactMap(\.parentDirectory)))
-            // "-": a folder that is gone by now doesn't end the batch.
-            let out = folders.isEmpty ? "" : try SFTP.run(root.host!, try folders.map { "-ls -lan \(try SFTP.quote($0.remotePath))" })
+            // "-": a folder that is gone by now doesn't end the batch. One whose path is too long for sftp
+            // is left out: a single such folder must not keep the others from being listed.
+            let commands = try folders.map { "-ls -lan \(try SFTP.quote($0.remotePath))" }.filter(SFTP.fits)
+            let out = commands.isEmpty ? "" : try SFTP.run(root.host!, commands)
             items = SFTPListing.parse(out, in: root, listed: folders).filter { wanted.contains($0.url) }
         } else {
             items = found.compactMap { url in
