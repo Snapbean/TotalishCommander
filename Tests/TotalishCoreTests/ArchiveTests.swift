@@ -311,9 +311,9 @@ func copiesFilesAndFoldersOutOfAnArchive(name: String) throws {
     #expect(f.s.read("out/docs/sub/übung 1.pdf") == "content of docs/sub/übung 1.pdf")
 }
 
-@Test func archivesAreReadOnly() throws {
+@Test func archivesOtherThanZipAreReadOnly() throws {
     let f = try Fixture()
-    let file = try f.archive("a.zip")
+    let file = try f.archive("a.tar.gz")
     let top = URL.archive(file)
     let before = try Data(contentsOf: file)
     let local = try f.s.file("new.txt", "new")
@@ -322,11 +322,11 @@ func copiesFilesAndFoldersOutOfAnArchive(name: String) throws {
     #expect(into.count == 1 && into[0].message.contains("read-only"))
     let out = Transfers.transfer(.move, plan: [(top.child("read me.txt"), f.s.root.appendingPathComponent("moved.txt"))],
                                  policy: .overwrite)
-    #expect(out.count == 1 && out[0].message.contains("read-only"))
+    #expect(out.count == 1 && out[0].message.contains("not moved"))
 
     // Nothing is deleted from one either, and it is not compared or synchronized with a folder
     // (⇧F2 and ⌃S are switched off by this), which could ask for both.
-    let deleted = Transfers.delete([top.child("read me.txt"), local])
+    let deleted = Transfers.delete([top.child("read me.txt")])
     #expect(deleted.count == 1 && deleted[0].message.contains("read-only"))
     let folder = try f.s.dir("other")
     #expect(!DirectoryCompare.canCompare(top, folder) && !DirectoryCompare.canCompare(folder, top.child("docs")))

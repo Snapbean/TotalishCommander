@@ -99,10 +99,14 @@ public enum Transfers {
                                 choices: [URL: ConflictChoice]? = nil,
                                 progress: TransferProgress = TransferProgress()) -> [TransferError] {
         var errors: [TransferError] = []
-        if let (source, _) = plan.first(where: { $0.target.isArchive || (kind == .move && $0.source.isArchive) }) {
-            return [TransferError(source: source, message: "Archives are read-only: files can only be copied out of them.")]
+        if let (source, target) = plan.first(where: { $0.target.isReadOnlyArchive || (kind == .move && $0.source.isArchive) }) {
+            let name = target.isArchive ? target.archiveFile.lastPathComponent : ""
+            return [TransferError(source: source, message: target.isReadOnlyArchive
+                    ? "\(name) is read-only: only zip archives can be changed."
+                    : "Files can only be copied out of an archive, not moved.")]
         }
-        if plan.count > 1, let dir = plan.first?.target.parentDirectory {
+        // A folder inside an archive needs no making: it comes with what is added to it.
+        if plan.count > 1, let dir = plan.first?.target.parentDirectory, !dir.isArchive {
             do {
                 if try item(at: dir) == nil { try makeDirectory(dir) }
             } catch {
@@ -121,7 +125,9 @@ public enum Transfers {
                 let tree = try Tree(root: root)
                 // Remote → remote copies pass through this Mac, and so do files from an archive on their
                 // way to a remote machine: every byte travels twice.
-                let weight: Int64 = source.needsLocalCopy && target.isRemote && !canRename(source, to: target, kind) ? 2 : 1
+                // Into an archive every byte is collected next to it and then packed.
+                let relayed = source.needsLocalCopy && target.isRemote && !canRename(source, to: target, kind)
+                let weight: Int64 = relayed || target.isArchive ? 2 : 1
                 progress.addTotal(tree.size(of: root) * weight)
                 jobs.append((tree, target, weight))
             } catch {
@@ -133,6 +139,8 @@ public enum Transfers {
         defer { poller.stop() }
         var unpacking = Unpacking()
         defer { for relay in unpacking.relays { try? FileManager.default.removeItem(at: relay.staging) } }
+        var packing = Packing()
+        defer { for staging in packing.stagings.values { staging.remove() } }
         /// One step of the transfer: its failure is reported for `source` and the rest goes on. Only a cancel ends it.
         func step(_ source: URL, _ work: () throws -> Void) throws {
             do {
@@ -147,13 +155,21 @@ public enum Transfers {
             for job in jobs {
                 try step(job.tree.root.url) {
                     try transferItem(kind, job.tree.root, in: job.tree, to: job.target, policy: policy, choices: choices,
-                                     weight: job.weight, progress: progress, unpacking: &unpacking, errors: &errors)
+                                     weight: job.weight, progress: progress, unpacking: &unpacking, packing: &packing,
+                                     errors: &errors)
                 }
             }
             for (archive, files) in Dictionary(grouping: unpacking.files, by: \.from.archiveFile) {
                 try step(archive) { errors += try Archive.extract(files, replacing: unpacking.replacing, progress: progress) }
             }
             for relay in unpacking.relays { try step(relay.source) { errors += try relay.send() } }
+            for (file, staging) in packing.stagings {
+                try step(staging.archive) {
+                    try Archive.add(staging, progress: progress)
+                    // The archive is complete and in place: now a move may remove what it has moved there.
+                    for moved in packing.moved[file] ?? [] { try step(moved.source) { try moved.remove(&errors) } }
+                }
+            }
         } catch {
             // Cancelled.
             if let leftover = removePartialFile(progress) { errors.append(leftover) }
@@ -174,6 +190,24 @@ public enum Transfers {
         var relays: [(source: URL, staging: URL, send: () throws -> [TransferError])] = []
     }
 
+    /// What a transfer puts into zip archives. It is collected next to each archive while the plan is
+    /// walked (`Archive.Staging`) and added at the end, so that an archive is written once, and replaced
+    /// only by a complete one: a cancelled or failed transfer leaves it as it was.
+    struct Packing {
+        /// By the path of the archive file.
+        var stagings: [String: Archive.Staging] = [:]
+        /// What a move into an archive removes once that archive is complete: until then the sources stay.
+        var moved: [String: [(source: URL, remove: (inout [TransferError]) throws -> Void)]] = [:]
+
+        mutating func staging(for target: URL) throws -> Archive.Staging {
+            let file = target.archiveFile
+            if let staging = stagings[file.path] { return staging }
+            let staging = try Archive.Staging(for: file)
+            stagings[file.path] = staging
+            return staging
+        }
+    }
+
     /// After a cancel, the file that was being written is incomplete: remove it. Finished files stay.
     /// Returns an error naming the file when it could not be removed (e.g. the connection is down).
     private static func removePartialFile(_ progress: TransferProgress) -> TransferError? {
@@ -189,7 +223,7 @@ public enum Transfers {
 
     private static func transferItem(_ kind: TransferKind, _ source: FileItem, in tree: Tree, to target: URL,
                                      policy: ConflictPolicy, choices: [URL: ConflictChoice]?, weight: Int64,
-                                     progress: TransferProgress, unpacking: inout Unpacking,
+                                     progress: TransferProgress, unpacking: inout Unpacking, packing: inout Packing,
                                      errors: inout [TransferError]) throws {
         try progress.waitWhilePaused()
         let src = source.url
@@ -221,14 +255,19 @@ public enum Transfers {
                     do {
                         try transferItem(kind, child, in: tree, to: target.child(child.name), policy: policy,
                                          choices: choices, weight: weight, progress: progress, unpacking: &unpacking,
-                                         errors: &errors)
+                                         packing: &packing, errors: &errors)
                     } catch let cancelled as TransferCancelled {
                         throw cancelled
                     } catch {
                         errors.append(TransferError(source: child.url, message: error.localizedDescription))
                     }
                 }
-                if kind == .move, try liveChildren(of: src).isEmpty { try remove(src, isDirectory: true) }
+                let removeEmptied = { if try liveChildren(of: src).isEmpty { try remove(src, isDirectory: true) } }
+                if kind == .move, target.isArchive {
+                    packing.moved[target.archiveFile.path, default: []].append((src, { _ in try removeEmptied() }))
+                } else if kind == .move {
+                    try removeEmptied()
+                }
                 return
             }
             var decided = policy
@@ -270,10 +309,30 @@ public enum Transfers {
                 // Out of an archive the new file only comes at the end of the transfer, if it comes at all:
                 // the existing one stays until then. Locally it is replaced by the unpacked file, on a
                 // remote machine by the upload.
-                if src.isArchive { unpacking.replacing.insert(target) } else { try remove(target, isDirectory: false) }
+                // In an archive the entry stays as well, until zip writes the new one in its place.
+                if target.isArchive {
+                    try packing.staging(for: target).replace(target)
+                } else if src.isArchive {
+                    unpacking.replacing.insert(target)
+                } else {
+                    try remove(target, isDirectory: false)
+                }
             }
         }
 
+        if target.isArchive {
+            // Collected next to the archive, as a copy to a folder on this Mac; zip adds it when the transfer ends.
+            let place = try packing.staging(for: target).place(for: target)
+            let unsent = try copyFresh(source, in: tree, to: place, progress: progress, unpacking: &unpacking)
+            errors += unsent
+            if kind == .move {
+                let except = Set(unsent.map { path($0.source) })
+                packing.moved[target.archiveFile.path, default: []].append((src, {
+                    try removeCopied(source, in: tree, except: except, errors: &$0)
+                }))
+            }
+            return
+        }
         if canRename(src, to: target, kind) {
             try rename(src, to: target)
             progress.skip(tree.size(of: source) * weight)
@@ -538,6 +597,7 @@ public enum Transfers {
     }
 
     static func isDirectory(_ url: URL) throws -> Bool {
+        if url.isArchive { return try url.archivePath.isEmpty || Archive.item(at: url)?.isDirectory == true }
         if url.isRemote { return try SFTP.isDirectory(url) }
         return FileOperations.isDirectory(url)
     }
@@ -571,15 +631,15 @@ public enum Transfers {
         else { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
     }
 
-    /// F8: local items go to the Trash, remote ones are deleted permanently.
+    /// F8: local items go to the Trash, remote ones and entries of a zip archive are deleted permanently.
     /// A symlink is removed as the link it is, whatever it points at: what a remote entry is comes from
-    /// its listing, never from following it.
-    public static func delete(_ urls: [URL]) -> [TransferError] {
-        if let inside = urls.first(where: \.isArchive) {
-            return [TransferError(source: inside, message: "Archives are read-only: nothing in them can be deleted.")]
-        }
-        let local = urls.filter { !$0.isRemote }
+    /// its listing, never from following it. `progress` pauses and cancels the rewriting of an archive.
+    public static func delete(_ urls: [URL], progress: TransferProgress = TransferProgress()) -> [TransferError] {
+        let local = urls.filter { !$0.isRemote && !$0.isArchive }
         var errors = FileOperations.trash(local)
+        for (_, entries) in Dictionary(grouping: urls.filter(\.isArchive), by: \.archiveFile) {
+            errors += Archive.delete(entries, progress: progress)
+        }
         var listings: [URL: [FileItem]] = [:] // each folder is listed once, however many of its entries go
         for url in urls where url.isRemote {
             do {

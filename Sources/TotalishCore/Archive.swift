@@ -3,8 +3,9 @@ import os
 
 /// Archives on this Mac, browsed like folders (`URL.archive`) and read with the system `tar` (bsdtar),
 /// which lists and unpacks zip as well as tar and its compressed forms. An archive is listed from its
-/// index, without unpacking it. Archives are read-only: files are copied out of them, and `pack` writes
-/// a new one, but nothing is added to or changed in an existing archive.
+/// index, without unpacking it. Files are copied out of any archive, and `pack` writes a new zip. Only a
+/// zip is changed, with the system `zip`: files and folders are added to it and deleted from it. The
+/// changed archive is written next to the original and takes its place when it is complete.
 /// All calls block (a compressed tar is read to its end to list it): run them off the main thread.
 public enum Archive {
     /// The file names opened as archives.
@@ -68,9 +69,14 @@ public enum Archive {
         try archiveIndex(of: file).entries
     }
 
-    private static func archiveIndex(of file: URL) throws -> ArchiveIndex {
+    /// Size and date of an archive file: another stamp, another archive.
+    private static func stamp(of file: URL) throws -> String {
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-        let stamp = "\(attributes[.size] ?? 0) \(attributes[.modificationDate] ?? 0)"
+        return "\(attributes[.size] ?? 0) \(attributes[.modificationDate] ?? 0)"
+    }
+
+    private static func archiveIndex(of file: URL) throws -> ArchiveIndex {
+        let stamp = try stamp(of: file)
         if let cached = cache.withLock({ $0[file.path] }), cached.stamp == stamp { return cached.index }
         var parser = ArchiveListing.Parser()
         // Owner and group as numbers: their names come from the archive and could imitate the columns after them.
@@ -290,20 +296,256 @@ public enum Archive {
         }
     }
 
-    // MARK: - tar
+    // MARK: - Changing a zip archive
 
-    /// Runs the system tar and hands over what it prints line by line, as it arrives: `complete` is
-    /// false for a line tar has begun but not ended yet. Throws what tar complained about when it fails,
-    /// or what `onLine` throws, which also stops tar. Pausing `progress` suspends tar, cancelling ends it.
+    /// Whether files can be added to and deleted from the archive called `name`: only a zip. The system
+    /// `zip` writes the changed archive as a new file and copies the entries it keeps as they are, without
+    /// packing them again; tar (bsdtar) can only write a zip from scratch, and ditto cannot update one.
+    public static func isChangeable(_ name: String) -> Bool {
+        name.count > 4 && name.lowercased().hasSuffix(".zip")
+    }
+
+    private static func checkChangeable(_ file: URL) throws {
+        guard isChangeable(file.lastPathComponent) else {
+            throw SFTPError(message: "\(file.lastPathComponent) is read-only: only zip archives can be changed.")
+        }
+    }
+
+    /// Why zip cannot delete or replace `entry`, if it cannot. zip tidies the names it is given, so it
+    /// never finds an entry stored as "./a.txt" or "/a.txt"; and it takes names as bytes, which a name
+    /// that is not UTF-8 is not listed with.
+    private static func unreachable(_ entry: ArchiveEntry) -> String? {
+        if entry.member.contains("\u{FFFD}") { return "Its name is not valid text (UTF-8)" }
+        if ArchiveListing.normalized(entry.member)?.utf8.elementsEqual(entry.member.utf8) != true {
+            return "It is stored as \"\(entry.member)\", a name zip cannot find again"
+        }
+        return nil
+    }
+
+    /// What is to be added to a zip archive, collected in a hidden folder next to it: `tree` holds the
+    /// files and folders where they will be in the archive, and `add` has zip take them in one run. The
+    /// changed archive is written into the same folder, so nothing of a change that is cancelled or
+    /// fails is left once `remove` has run, and the archive itself is as it was.
+    final class Staging {
+        let archive: URL
+        let folder: URL
+        var tree: URL { folder.appendingPathComponent("add") }
+        /// Paths of files in the archive that the user chose to overwrite.
+        private(set) var replaced: Set<String> = []
+        /// The archive as it was when the change began: what the change is made from, and what it
+        /// replaces in the end. An archive with another stamp by then is left alone.
+        let entries: [String: ArchiveEntry]
+        let stamp: String
+
+        /// The file at `target` in the archive is to be overwritten by what is put in its place here.
+        func replace(_ target: URL) throws {
+            if let reason = entries[target.archivePath].flatMap(Archive.unreachable) {
+                throw SFTPError(message: reason + ", so it cannot be replaced.")
+            }
+            replaced.insert(target.archivePath)
+        }
+
+        init(for archive: URL) throws {
+            try Archive.checkChangeable(archive)
+            self.archive = archive
+            stamp = try Archive.stamp(of: archive)
+            entries = try Archive.index(of: archive)
+            folder = archive.deletingLastPathComponent().appendingPathComponent(".tc-archive-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        }
+
+        func remove() {
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        /// Where in `tree` to put what goes to `target`, a place inside the archive; the folders on the
+        /// way are there afterwards. Refused: a path that would not be listed again as it is (".." in it,
+        /// a control character), and one that leads through a file of the archive or, in `tree`, through
+        /// a link, which would lead out of it.
+        func place(for target: URL) throws -> URL {
+            let path = target.archivePath
+            let parts = path.split(separator: "/").map(String.init)
+            guard !parts.isEmpty, ArchiveListing.normalized(path).map({ $0.utf8.elementsEqual(path.utf8) }) == true,
+                  !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+                throw SFTPError(message: "\"\(path)\" is not a name an entry of an archive can have.")
+            }
+            var folder = tree, inner = ""
+            for part in parts.dropLast() {
+                inner += (inner.isEmpty ? "" : "/") + part
+                if let entry = entries[inner], !entry.isDirectory {
+                    throw SFTPError(message: "\(inner) is a file in \(archive.lastPathComponent), not a folder.")
+                }
+                folder.appendPathComponent(part)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                if (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                    throw SFTPError(message: "\(inner) is a link, not a folder.")
+                }
+            }
+            return folder.appendingPathComponent(parts.last!)
+        }
+    }
+
+    /// Adds what `staging` holds to its archive: files that are there already are replaced, folders
+    /// that are there already are left as they are, and every other entry is copied over unchanged.
+    /// Links are added as links. Throws, with the archive untouched, when zip fails or is cancelled.
+    static func add(_ staging: Staging, progress: TransferProgress) throws {
+        let fm = FileManager.default
+        let file = staging.archive, tree = staging.tree, entries = staging.entries
+        var names = Data(), sizes: [String: Int64] = [:]
+        for path in try fm.subpathsOfDirectory(atPath: tree.path) {
+            // zip reads the names line by line, and such an entry would not be listed anyway.
+            guard !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+                throw SFTPError(message: "\(path.debugDescription) has a line break or another control character in its "
+                    + "name, which an entry of an archive cannot have. Nothing was added.")
+            }
+            let attributes = try fm.attributesOfItem(atPath: tree.appendingPathComponent(path).path)
+            let isFolder = attributes[.type] as? FileAttributeType == .typeDirectory
+            if isFolder, entries[path]?.isDirectory == true { continue }
+            names.append(Data(path.utf8) + [0x0A])
+            if !isFolder { sizes[path] = (attributes[.size] as? NSNumber)?.int64Value ?? 0 }
+        }
+        guard !names.isEmpty else { return } // every file was skipped
+        // zip replaces an entry of exactly the new name. One that is listed at that path under another
+        // spelling (é as two characters), or several times, goes first, if its successor has arrived.
+        let stale = staging.replaced.filter { sizes[$0] != nil }.compactMap { path in
+            entries[path].flatMap { $0.isRepeated || !$0.member.utf8.elementsEqual(path.utf8) ? $0 : nil }
+        }
+        var source = file
+        if !stale.isEmpty {
+            source = staging.folder.appendingPathComponent("pruned.zip")
+            try zip(file, deleting: stale, to: source, in: staging, progress: progress)
+        }
+        let list = staging.folder.appendingPathComponent("names")
+        let changed = staging.folder.appendingPathComponent("changed.zip")
+        try names.write(to: list)
+        var current: String?
+        // -y: a link is stored as a link. -nw: no name is a pattern. --out: the archive itself is only read.
+        // -b: zip's own temporary file goes where it is removed with the rest, not next to the archive.
+        try run("zip", ["-y", "-nw", "-b", staging.folder.path, source.path, "-@", "--out", changed.path], in: tree, input: list,
+                progress: progress) { line, complete in
+            // "  adding: docs/a.txt" when zip starts a file, " (deflated 60%)" and the end of the line when it is done.
+            guard let verb = line.firstRange(of: #/^(  adding|updating): /#) else { return }
+            var name = String(line[verb.upperBound...])
+            // A line that ends without it was cut short: zip was stopped in that file.
+            let done = complete ? name.firstRange(of: #/ \(\w+ -?\d+%\)$/#) : nil
+            if let done { name = String(name[..<done.lowerBound]) }
+            guard let size = sizes[name] else { return }
+            if current != name {
+                current = name
+                // Not the collected file as the target: it is complete, and would be measured as the progress.
+                progress.begin(ArchiveListing.lastComponent(name), target: changed, size: size)
+            }
+            guard done != nil else { return }
+            progress.finish()
+            current = nil
+        }
+        try replace(file, with: changed, stamp: staging.stamp)
+    }
+
+    /// F7 inside a zip archive: adds a folder to it, with the folders on the way (`a/b/c`).
+    public static func makeDirectory(_ url: URL, progress: TransferProgress = TransferProgress()) -> [TransferError] {
+        change(url.archiveFile, progress: progress) { staging in
+            guard try item(at: url) == nil else { throw SFTPError(message: "\(url.lastPathComponent) already exists.") }
+            try FileManager.default.createDirectory(at: try staging.place(for: url), withIntermediateDirectories: true)
+            try add(staging, progress: progress)
+            return []
+        }
+    }
+
+    /// F8 inside a zip archive: removes the entries at `urls`, places inside one archive, and of a folder
+    /// everything below it. There is no Trash for them. Returns what could not be deleted; when zip fails
+    /// or is cancelled, nothing is deleted.
+    static func delete(_ urls: [URL], progress: TransferProgress = TransferProgress()) -> [TransferError] {
+        guard let file = urls.first?.archiveFile else { return [] }
+        return change(file, progress: progress) { staging in
+            let entries = staging.entries
+            var errors: [TransferError] = []
+            let marked = Set(urls.map(\.archivePath).filter { !$0.isEmpty })
+            for url in urls where entries[url.archivePath] == nil {
+                errors.append(TransferError(source: url, message: "Is no longer in the archive."))
+            }
+            var doomed: [ArchiveEntry] = []
+            for entry in entries.values {
+                var path = entry.path // marked itself, or in a marked folder
+                while !path.isEmpty, !marked.contains(path) { path = ArchiveListing.parentPath(path) }
+                guard !path.isEmpty else { continue }
+                if let reason = unreachable(entry) {
+                    errors.append(TransferError(source: .archive(file, path: entry.path),
+                                                message: reason + ", so it cannot be deleted."))
+                } else {
+                    doomed.append(entry)
+                }
+            }
+            guard !doomed.isEmpty else { return errors }
+            let changed = staging.folder.appendingPathComponent("changed.zip")
+            try zip(file, deleting: doomed, to: changed, in: staging, progress: progress)
+            try replace(file, with: changed, stamp: staging.stamp)
+            return errors
+        }
+    }
+
+    /// Runs a change of the zip archive `file` with a staging folder that is gone afterwards.
+    private static func change(_ file: URL, progress: TransferProgress,
+                               _ work: (Staging) throws -> [TransferError]) -> [TransferError] {
+        do {
+            let staging = try Staging(for: file)
+            defer { staging.remove() }
+            return try work(staging)
+        } catch is TransferCancelled {
+            return []
+        } catch {
+            return [TransferError(source: file, message: error.localizedDescription)]
+        }
+    }
+
+    /// Writes `file` without `entries` to `target`. A folder the archive does not list itself (only what
+    /// is in it) has no entry to delete: zip says so and goes on.
+    private static func zip(_ file: URL, deleting entries: [ArchiveEntry], to target: URL, in staging: Staging,
+                            progress: TransferProgress) throws {
+        let list = staging.folder.appendingPathComponent("doomed")
+        // A folder's name ends with a slash in a zip.
+        try Data(entries.map { $0.member + ($0.isDirectory ? "/\n" : "\n") }.joined().utf8).write(to: list)
+        try run("zip", ["-d", "-nw", "-b", staging.folder.path, file.path, "-@", "--out", target.path], input: list,
+                progress: progress) { _, _ in }
+    }
+
+    /// Puts the complete `changed` archive in the place of `file`, in one step, unless `file` is no
+    /// longer the archive the change was made from.
+    private static func replace(_ file: URL, with changed: URL, stamp: String) throws {
+        let fm = FileManager.default
+        guard try self.stamp(of: file) == stamp else {
+            throw SFTPError(message: "\(file.lastPathComponent) was changed meanwhile, so it is left as it is now.")
+        }
+        if let permissions = try fm.attributesOfItem(atPath: file.path)[.posixPermissions] {
+            try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: changed.path)
+        }
+        guard rename(changed.path, file.path) == 0 else { throw SFTPError(message: String(cString: strerror(errno))) }
+        cache.withLock { $0[file.path] = nil }
+    }
+
+    // MARK: - tar and zip
+
+    /// Runs the system tar and hands over what it prints line by line, see `run`.
     private static func tar(_ arguments: [String], progress: TransferProgress? = nil,
                             onLine: (_ line: String, _ complete: Bool) throws -> Void) throws {
+        try run("tar", arguments, progress: progress, onLine: onLine)
+    }
+
+    /// Runs the system `tool` (tar or zip), in `directory` and reading `input` when given, and hands over
+    /// what it prints line by line, as it arrives: `complete` is false for a line it has begun but not
+    /// ended yet. Throws what the tool complained about when it fails, or what `onLine` throws, which
+    /// also stops it. Pausing `progress` suspends the tool, cancelling ends it.
+    private static func run(_ tool: String, _ arguments: [String], in directory: URL? = nil, input: URL? = nil,
+                            progress: TransferProgress? = nil,
+                            onLine: (_ line: String, _ complete: Bool) throws -> Void) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/" + tool)
         process.arguments = arguments
+        process.currentDirectoryURL = directory
         // Names as UTF-8 and dates like "Dec  6 10:00", whatever the user's language.
         process.environment = ["LC_ALL": "en_US.UTF-8"]
         let output = Pipe()
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = try input.map(FileHandle.init(forReadingFrom:)) ?? FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = output
         try process.run()
@@ -321,9 +563,11 @@ public enum Archive {
         var pending = Data(), complaints: [String] = [], failure: Error?
         func handle(_ line: Data, _ complete: Bool) {
             let line = String(decoding: line, as: UTF8.self)
-            // All but tar's closing line, which only says that there were errors.
-            if complete, line.hasPrefix("tar: "), !line.hasPrefix("tar: Error exit delayed") {
-                complaints.append(String(line.dropFirst(5)))
+            // "tar: …", "zip error: …", "\tzip warning: …": all but tar's closing line, which only says
+            // that there were errors.
+            if complete, !line.hasPrefix("tar: Error exit delayed"),
+               let complaint = line.firstMatch(of: /^\s*(tar|zip)( error| warning)?: (.*)/) {
+                complaints.append(String(complaint.3))
             }
             guard failure == nil else { return }
             do {
@@ -349,7 +593,7 @@ public enum Archive {
         try progress?.checkCancelled()
         if let failure { throw failure }
         guard process.terminationStatus == 0 else {
-            throw SFTPError(message: complaints.isEmpty ? "tar failed (\(process.terminationStatus))."
+            throw SFTPError(message: complaints.isEmpty ? "\(tool) failed (\(process.terminationStatus))."
                                                         : complaints.joined(separator: "\n"))
         }
     }

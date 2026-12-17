@@ -31,6 +31,9 @@ public extension URL {
 
     var isArchive: Bool { scheme == "archive" }
 
+    /// Inside an archive that cannot be changed: any but a zip.
+    var isReadOnlyArchive: Bool { isArchive && !Archive.isChangeable(archiveFile.lastPathComponent) }
+
     private var archiveDepth: Int { Int(query ?? "") ?? 0 }
 
     /// The archive file a location inside an archive belongs to.
@@ -118,6 +121,22 @@ public enum Location {
         let expanded = (input as NSString).expandingTildeInPath
         if expanded.utf8.first == UInt8(ascii: "/") { return URL(fileURLWithPath: expanded).standardizedFileURL }
         return base.appendingPathComponent(expanded).standardizedFileURL
+    }
+
+    /// Where a copy, a move or a new folder goes that was typed for a panel showing `base`. For the inside
+    /// of an archive, a relative path stays inside it and so does an absolute one that leads into the
+    /// archive file ("/Users/mira/a.zip/docs"); ".." at its top level leads out, to the folder it is in.
+    /// Everything else is read like `parse`.
+    public static func parseTarget(_ input: String, relativeTo base: URL) -> URL {
+        let typed = parse(input, relativeTo: base)
+        guard base.isArchive, !typed.isRemote else { return typed }
+        let file = base.archiveFile.path
+        let expanded = (input as NSString).expandingTildeInPath
+        let path = expanded.utf8.first == UInt8(ascii: "/") ? normalize(expanded)
+                                                            : normalize(file + "/" + base.archivePath + "/" + expanded)
+        if path == file { return .archive(base.archiveFile) }
+        guard path.utf8.starts(with: (file + "/").utf8) else { return URL(fileURLWithPath: path).standardizedFileURL }
+        return .archive(base.archiveFile, path: String(decoding: path.utf8.dropFirst(file.utf8.count + 1), as: UTF8.self))
     }
 
     /// Collapses "." and ".." without touching the file system. By byte, as a file system reads a path:
