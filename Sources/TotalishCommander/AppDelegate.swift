@@ -56,6 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let main = NSMenu()
 
         let appMenu = NSMenu()
+        // The standard panel: name, icon, and the version and build number from Info.plist.
+        appMenu.addItem(withTitle: "About TotalishCommander",
+                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Full Disk Access…", action: #selector(showFullDiskAccess(_:)), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide TotalishCommander", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
