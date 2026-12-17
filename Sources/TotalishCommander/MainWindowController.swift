@@ -860,6 +860,12 @@ extension MainWindowController: NSMenuItemValidation {
             return validateFavorites(menuItem)
         case #selector(packFiles(_:)):
             return applies(.pack) && active.hasSelectedSources
+        case #selector(copyFullPaths(_:)):
+            menuItem.title = active.copiesSeveral ? "Copy Full Paths" : "Copy Full Path"
+            return active.hasSelectedSources
+        case #selector(copyNames(_:)):
+            menuItem.title = active.copiesSeveral ? "Copy Names" : "Copy Name"
+            return active.hasSelectedSources
         case #selector(newTab(_:)), #selector(closeTab(_:)), #selector(nextTab(_:)), #selector(previousTab(_:)),
              #selector(toggleTabLock(_:)):
             if menuItem.action == #selector(toggleTabLock(_:)) {

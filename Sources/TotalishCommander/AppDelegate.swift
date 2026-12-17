@@ -92,6 +92,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        // As text, one file per line; ⌘C above copies the files themselves.
+        edit.addItem(withTitle: "Copy Full Path", action: #selector(MainWindowController.copyFullPaths(_:)), keyEquivalent: "c")
+            .keyEquivalentModifierMask = [.command, .option]
+        edit.addItem(withTitle: "Copy Name", action: #selector(MainWindowController.copyNames(_:)), keyEquivalent: "C")
+            .keyEquivalentModifierMask = [.command, .option]
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(withTitle: "Deselect All", action: #selector(MainWindowController.unmarkAll(_:)), keyEquivalent: "A")
         edit.addItem(withTitle: "Select by Pattern…", action: #selector(MainWindowController.markByPattern(_:)), keyEquivalent: "s")
