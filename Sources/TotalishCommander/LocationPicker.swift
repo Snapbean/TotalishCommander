@@ -45,14 +45,17 @@ final class LocationPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate
     /// Re-runs the current query (e.g. once asynchronous locations like Tailscale peers arrive).
     func refresh() {
         guard Self.current === self else { return }
-        let selectedTitle = table.selectedRow >= 0 && shown.indices.contains(table.selectedRow)
-            ? shown[table.selectedRow].title : nil
+        // Found again by title and detail: visited folders are titled by their last name only, so
+        // ~/a/src and ~/b/src share a title.
+        let selected = table.selectedRow >= 0 && shown.indices.contains(table.selectedRow)
+            ? (shown[table.selectedRow].title, shown[table.selectedRow].detail) : nil
         if let results {
             shown = results(search.stringValue)
         }
         table.reloadData()
-        if let title = selectedTitle, let row = shown.firstIndex(where: { $0.title == title }) {
+        if let selected, let row = shown.firstIndex(where: { $0.title == selected.0 && $0.detail == selected.1 }) {
             table.selectRowIndexes([row], byExtendingSelection: false)
+            table.scrollRowToVisible(row) // rows added above it (Tailscale machines) push it down
         } else {
             selectFirstAvailable()
         }

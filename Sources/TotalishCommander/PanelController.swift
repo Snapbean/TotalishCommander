@@ -325,7 +325,6 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
         allItems = sortOrder.key == .size && !folderSizes.isEmpty ? sortOrder.sorted(list, folderSizes: folderSizes) : list
         items = visible(allItems)
-        if !target.needsLocalCopy { Self.forgetLocalIcons(in: target) } // a reload shows changed icons too
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
         header.label.stringValue = directory.displayPath
         table.reloadData()
@@ -751,18 +750,19 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private static let folderIcon = NSWorkspace.shared.icon(for: .folder)
     private static let symlinkIcon = NSWorkspace.shared.icon(for: .symbolicLink)
     private static var extensionIcons: [String: NSImage] = [:]
-    private static var localIcons: [String: NSImage] = [:]
+    private static var localIcons: [String: (modified: Date?, image: NSImage)] = [:]
 
     /// Local files and folders get their real Finder icon (custom folder icons, apps and other bundles,
-    /// links, executables), cached by path so scrolling doesn't ask LaunchServices again for each row.
+    /// links, executables), cached by path so scrolling and refreshes don't ask LaunchServices again for
+    /// each row. An item whose date changed is asked again: a new custom folder icon changes the folder's.
     /// Remote files and those in an archive get the icon of their type, cached by extension.
     private static func icon(for item: FileItem) -> NSImage {
         if !item.url.needsLocalCopy {
             let path = item.url.path
-            if let cached = localIcons[path] { return cached }
+            if let cached = localIcons[path], cached.modified == item.modified { return cached.image }
             if localIcons.count >= 4096 { localIcons.removeAll(keepingCapacity: true) }
             let img = NSWorkspace.shared.icon(forFile: path)
-            localIcons[path] = img
+            localIcons[path] = (item.modified, img)
             return img
         }
         if item.isDirectory { return folderIcon }
@@ -773,14 +773,6 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let img = NSWorkspace.shared.icon(for: (ext.isEmpty ? nil : UTType(filenameExtension: ext)) ?? .data)
         extensionIcons[ext] = img
         return img
-    }
-
-    /// Forgets the cached icons of local files: after a reload an icon may have changed (a new custom
-    /// folder icon, a file renamed to another type under the same path).
-    static func forgetLocalIcons(in directory: URL) {
-        let prefix = directory.standardizedFileURL.path.hasSuffix("/") ? directory.standardizedFileURL.path
-            : directory.standardizedFileURL.path + "/"
-        localIcons = localIcons.filter { !$0.key.hasPrefix(prefix) }
     }
 
     private func makeCell(_ id: NSUserInterfaceItemIdentifier, withIcon: Bool) -> FileCellView {

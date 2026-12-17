@@ -117,6 +117,21 @@ import Testing
         #expect(picker.numberOfRows(in: table) == 3)
         window.endSheet(sheet)
 
+        // Two visited folders with the same name: the selected one stays selected when machines arrive above.
+        var rows = [
+            PickerLocation(title: "src", detail: "~/a/src", available: true, target: .path("~/a/src")),
+            PickerLocation(title: "src", detail: "~/b/src", available: true, target: .path("~/b/src")),
+        ]
+        let twins = LocationPicker.show(on: window, title: "Go to", locations: rows, results: { _ in rows }) { _ in }
+        let twinsSheet = try #require(window.attachedSheet)
+        let twinsScroll = try #require(twinsSheet.contentView?.subviews.compactMap { $0 as? NSScrollView }.first)
+        let twinsTable = try #require(twinsScroll.documentView as? NSTableView)
+        twinsTable.selectRowIndexes([1], byExtendingSelection: false)
+        rows.insert(PickerLocation(title: "Peer", detail: "macos · Tailscale", available: true, target: .remote(host: "peer")), at: 0)
+        twins.refresh()
+        #expect(twinsTable.selectedRow == 2) // ~/b/src, moved down by the new row, not ~/a/src
+        window.endSheet(twinsSheet)
+
         // CommandPalette: cell reuse keeps colors for enabled and disabled rows.
         let menu = AppDelegate().buildMenu()
         let commands = PaletteCommand.all(in: menu)
