@@ -133,20 +133,20 @@ again, with the cursor on the entry it was on when you left that folder. ⌘Y (G
 a menu at the active panel, newest first, with a check mark on the folder that is shown; choosing one goes
 straight there. Whatever a panel can show is in the history: folders on this Mac and on a remote machine,
 every folder inside an archive, and search results, which come back as they were fed to the tab (the files
-are looked up again, the search is not run again); each search that was fed is a step of its own, also
-two searches of the same folder. Going somewhere else from an earlier folder forgets the folders that lay
-ahead of it, as in a browser; a refresh is no step. The last 50 folders are kept. While a folder is still
-being listed (a remote one, an archive), another ⌘[ or ⌘] counts from that folder, so pressing ⌘[ twice
-goes back two. Back and Forward are switched off at either end of the history, History… while the tab has
-been nowhere else, and all three while the go-to list is open. A new tab starts its own history, also one
-opened with ⌘T. A locked tab stays where it is, in its history too: the folder opens in a new tab, and
-search results, which exist only in their tab, as the folder that was searched. A folder on this Mac that
-is gone gets the usual message and leaves the history, so the next ⌘[ leads past it; one that is there but
-can't be read, and a remote folder or an archive that can't be listed, gets the message and stays, as it
-may be readable or the machine back later. A step back or forward counts as a visit
-for the go-to list, like any other way of getting to a folder. The history lasts while the app runs and is
-not restored at launch: most of what it holds could not be restored (remote folders, archives, search
-results, the cursor), as with the tabs themselves.
+are looked up again, the search is not run again); each search that was fed is a step of its own, also a
+second search of the same folder that found other files. Going somewhere else from an earlier folder
+forgets the folders that lay ahead of it, as in a browser; a refresh is no step. The last 50 folders are
+kept. While a folder is still being listed (a remote one, an archive), another ⌘[ or ⌘] counts from that
+folder, so pressing ⌘[ twice goes back two. Back and Forward are switched off at either end of the
+history, History… while the tab has been nowhere else, and all three while the go-to list is open. A new
+tab starts its own history, also one opened with ⌘T. A locked tab stays where it is, in its history too:
+the folder opens in a new tab, and search results, which exist only in their tab, as the folder that was
+searched. A folder on this Mac that is gone gets the usual message and leaves the history, so the next ⌘[
+leads past it; one that is there but can't be read, and a remote folder or an archive that can't be
+listed, gets the message and stays, as it may be readable or the machine back later. A step back or
+forward counts as a visit for the go-to list, like any other way of getting to a folder. The history lasts
+while the app runs and is not restored at launch: most of what it holds could not be restored (remote
+folders, archives, search results, the cursor), as with the tabs themselves.
 
 Return on an archive (`.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz`, `.tar.xz` / `.txz`, `.7z`)
 opens it like a folder, nested folders included; the path line shows where you are inside it, and

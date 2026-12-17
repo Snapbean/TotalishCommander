@@ -229,22 +229,22 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// `step` is the history entry this leads to, when it is a step back or forward; `results` are the
     /// files to list at `url` when that stands for search results newly fed or from the history.
     @discardableResult
-    private func navigate(to url: URL, focus: String?, keepSizes: Bool = false, step: Int?, results: [URL]? = nil) -> Bool {
-        // Search results exist only in the tab they were fed to: anywhere else, the folder that was searched is shown.
-        if url.isSearch, results == nil, url != found?.location {
-            return navigate(to: url.searchRoot, focus: focus, keepSizes: keepSizes)
-        }
+    private func navigate(to url: URL, focus: String?, keepSizes: Bool = false, step: Int?,
+                          results: [URL]? = nil) -> Bool {
+        // The results that are shown are listed again from their history entry. Otherwise search results
+        // exist only in the tab they were fed to: anywhere else, the folder that was searched is shown.
+        let results = results ?? (url == directory ? shownResults : nil)
+        if url.isSearch, results == nil { return navigate(to: url.searchRoot, focus: focus, keepSizes: keepSizes) }
         if TabRules.opensNewTab(locked: isLocked, from: directory, to: url) {
             delegate?.panelRequestsNewTab(self, at: url, focus: focus)
             return true
         }
-        if let results { found = (url, results) } // only now: a locked tab has handed them on
         loadGeneration += 1
         historyStep = step
         isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
         // An archive is read in the background too: a big one takes a while. So are search results.
         if url.isRemote || url.isArchive || url.isSearch {
-            loadRemote(url, focus: focus, keepSizes: keepSizes, generation: loadGeneration)
+            loadRemote(url, focus: focus, keepSizes: keepSizes, generation: loadGeneration, results: results)
             return true
         }
         let target = url.standardizedFileURL
@@ -270,9 +270,11 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         report?(arrived)
     }
 
-    /// The files of the search results this tab shows or is about to show, and the location that stands
-    /// for them. Those of results it has left are kept with their entry in `history`.
-    private var found: (location: URL, files: [URL])?
+    /// The files of the search results this tab shows, kept with their entry in `history` like those of
+    /// the results it has left; nil while it shows a folder. Never those of a listing still on its way.
+    private var shownResults: [URL]? {
+        directory.isSearch && history.entries.indices.contains(history.index) ? history.entries[history.index].files : nil
+    }
 
     /// "Feed to panel": lists `files`, found below `root`, in place of a folder. The entries are the files
     /// themselves, so the file commands work on them; a refresh drops the ones that are gone.
@@ -280,10 +282,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         navigate(to: .searchResults(in: root), focus: nil, step: nil, results: files)
     }
 
-    private func loadRemote(_ target: URL, focus: String?, keepSizes: Bool, generation: Int) {
+    private func loadRemote(_ target: URL, focus: String?, keepSizes: Bool, generation: Int, results: [URL]?) {
         status.stringValue = "Loading \(target.displayPath) …"
         isLoadingRemote = true
-        let (hidden, sort, files) = (showHidden, sortOrder, found?.files ?? [])
+        let (hidden, sort, files) = (showHidden, sortOrder, results ?? [])
         Task {
             let result = await Task.detached {
                 Result {
@@ -296,7 +298,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             isLoadingRemote = false
             switch result {
             case .success(let list):
-                apply(list, at: target, focus: focus, keepSizes: keepSizes)
+                apply(list, at: target, focus: focus, keepSizes: keepSizes, results: results)
             case .failure(let error):
                 historyStep = nil
                 updateStatus()
@@ -316,7 +318,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
     }
 
-    private func apply(_ list: [FileItem], at target: URL, focus: String?, keepSizes: Bool = false) {
+    /// `results` are the files that were listed when `target` stands for search results.
+    private func apply(_ list: [FileItem], at target: URL, focus: String?, keepSizes: Bool = false,
+                       results: [URL]? = nil) {
         loadViewIfNeeded()
         let changed = target != directory
         // The cursor is still where it was in the folder that is left here. A step may lead to an entry
@@ -324,10 +328,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         if let step = historyStep, history.entries.indices.contains(step), history.entries[step].location == target {
             history.move(to: step, leaving: cursorItem?.title)
         } else {
-            history.visit(target, files: target.isSearch ? found?.files : nil, leaving: cursorItem?.title)
+            history.visit(target, files: results, leaving: cursorItem?.title)
         }
         historyStep = nil
-        if !target.isSearch { found = nil } // results that were left are shown again from the history only
         directory = target
         if changed, !filterField.isHidden { // the filter belongs to the folder it was typed in
             filter = ""

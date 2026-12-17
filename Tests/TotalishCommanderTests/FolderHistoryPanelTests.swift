@@ -274,6 +274,79 @@ final class FolderHistoryPanelTests {
         #expect(panel.directory == a && window.errors.count == 1)
     }
 
+    /// A step that fails must leave nothing behind: the results shown are still listed from their own
+    /// files. History [a, sub (unreadable), first search of a, second search of a], the second shown.
+    @Test func aFailedStepLeavesTheShownSearchResultsAsTheyAre() async throws {
+        let (_, panel, window) = side()
+        let inA = URL.searchResults(in: a), sub = a.appendingPathComponent("sub")
+        func shows(_ titles: [String]) -> Bool { panel.directory == inA && panel.items.map(\.title) == [".."] + titles }
+        panel.navigate(to: sub)
+        panel.showResults([a.appendingPathComponent("one.txt")], in: a)
+        try await wait("the first results are listed") { shows(["one.txt"]) }
+        panel.showResults([a.appendingPathComponent("two.txt")], in: a)
+        try await wait("the second results are listed") { shows(["two.txt"]) }
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sub.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sub.path) }
+
+        #expect(panel.stepInHistory(-1)) // to the first results, still on their way …
+        #expect(panel.stepInHistory(-1)) // … and on to the folder that can't be read
+        #expect(window.errors.count == 1 && panel.historyPosition == 3)
+        panel.reload() // as when the window gets the keyboard back from the message
+        try await Task.sleep(for: .milliseconds(400))
+
+        #expect(shows(["two.txt"]))
+        #expect(locations(panel) == [a, sub, inA, inA] && panel.history.index == 3)
+        #expect(panel.history.entries.map(\.files?.first?.lastPathComponent) == [nil, nil, "one.txt", "two.txt"])
+    }
+
+    /// A listing that fails ends the step that was under way: the next one counts from the folder shown.
+    @Test func aFailedListingEndsTheStepUnderWay() async throws {
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "pack.zip", "one.txt"]
+        zip.currentDirectoryURL = a
+        try zip.run()
+        zip.waitUntilExit()
+        let (_, panel, window) = side()
+        let top = URL.archive(a.appendingPathComponent("pack.zip"))
+        panel.navigate(to: b)
+        panel.navigate(to: top)
+        try await wait("the archive is listed") { panel.directory == top }
+        panel.navigate(to: a.appendingPathComponent("sub"))
+        #expect(locations(panel) == [a, b, top, a.appendingPathComponent("sub")])
+        try FileManager.default.removeItem(at: a.appendingPathComponent("pack.zip"))
+
+        #expect(panel.stepInHistory(-1) && panel.historyPosition == 2)
+        try await wait("the archive can't be listed") { window.errors.count == 1 }
+        #expect(panel.historyPosition == 3 && panel.history.index == 3)
+        #expect(panel.stepInHistory(-1) && panel.historyPosition == 2) // again to the archive, not past it
+    }
+
+    /// Going somewhere else while a step is under way ends the step: that folder is the newest entry.
+    @Test func goingElsewhereEndsTheStepUnderWay() async throws {
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "pack.zip", "one.txt"]
+        zip.currentDirectoryURL = a
+        try zip.run()
+        zip.waitUntilExit()
+        let (_, panel, window) = side()
+        let top = URL.archive(a.appendingPathComponent("pack.zip")), sub = a.appendingPathComponent("sub")
+        panel.navigate(to: top)
+        try await wait("the archive is listed") { panel.directory == top }
+        panel.navigate(to: sub)
+        panel.navigate(to: a)
+        #expect(locations(panel) == [a, top, sub, a] && panel.stepInHistory(-1) && panel.stepInHistory(-1))
+        #expect(panel.directory == sub && panel.history.index == 2 && panel.historyPosition == 1) // to the archive
+
+        panel.navigate(to: b)
+
+        #expect(panel.directory == b && panel.historyPosition == panel.history.index)
+        try await Task.sleep(for: .milliseconds(300)) // the archive's listing no longer counts
+        #expect(panel.directory == b && locations(panel) == [a, top, sub, b] && panel.history.index == 3)
+        #expect(!panel.history.canGoForward && window.errors.isEmpty)
+    }
+
     /// Only a folder that is gone leaves: one that is there but can't be read may be readable later.
     @Test func aFolderThatCannotBeReadGetsAMessageAndStaysInTheHistory() throws {
         let (_, panel, window) = side()

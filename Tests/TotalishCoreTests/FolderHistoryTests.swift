@@ -74,7 +74,8 @@ struct FolderHistoryTests {
 
     /// Two searches of one folder have the same location: each entry keeps the files that were fed.
     @Test func searchResultsAreAnEntryWithTheirFiles() {
-        let first = [URL(fileURLWithPath: "/Users/mira/a/one.txt")], second = [URL(fileURLWithPath: "/Users/mira/a/two.txt")]
+        let first = [URL(fileURLWithPath: "/Users/mira/a/one.txt")]
+        let second = [URL(fileURLWithPath: "/Users/mira/a/two.txt")]
         var history = FolderHistory()
         history.visit(a, leaving: nil)
         history.visit(d, files: first, leaving: "in a")
