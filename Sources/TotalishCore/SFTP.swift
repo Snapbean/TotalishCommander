@@ -12,23 +12,32 @@ public struct SFTPError: LocalizedError, Sendable {
 /// Connections to a host are shared (ControlMaster), making each command a quick round trip.
 /// All calls block: run them off the main thread.
 public enum SFTP {
-    /// Unix socket paths must stay under 104 bytes, hence a short private folder in /tmp.
-    static let controlDirectory: String = {
-        let dir = "/tmp/tc-\(getuid())"
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
-        return dir
-    }()
+    /// The folder for the sockets of shared connections, made if it is missing; nil when it is not private.
+    /// Unix socket paths must stay under 104 bytes, hence a short folder in /tmp. Anyone on this Mac can
+    /// make it there first, and ssh trusts whatever socket it finds, without looking at a host key: so only
+    /// a real folder that belongs to `owner` and is closed to everyone else will do. Once it is there, /tmp
+    /// lets nobody else move or delete it. Looked at for every connection, as macOS may clean up /tmp.
+    static func controlDirectory(at path: String = "/tmp/tc-\(getuid())", owner: uid_t = getuid()) -> String? {
+        mkdir(path, 0o700) // fails when something is there already: what that is shows next
+        var st = stat()
+        guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == owner, st.st_mode & 0o077 == 0 else {
+            return nil
+        }
+        return path
+    }
 
-    static var sshOptions: [String] {
-        [
+    static var sshOptions: [String] { sshOptions(sharingIn: controlDirectory()) }
+
+    /// Without a folder for the sockets, every command makes a connection of its own: slower, but safe.
+    static func sshOptions(sharingIn controlDirectory: String?) -> [String] {
+        let sharing = controlDirectory.map {
+            ["-o", "ControlMaster=auto", "-o", "ControlPath=\($0)/%C", "-o", "ControlPersist=300"]
+        } ?? ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
+        return [
             "-o", "BatchMode=yes",            // never prompt: there is no terminal to answer
             "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=15",
-            "-o", "ControlMaster=auto",
-            "-o", "ControlPath=\(controlDirectory)/%C",
-            "-o", "ControlPersist=300",
-        ]
+        ] + sharing
     }
 
     /// Test seam, zero unless tests raise it (the app never does): while it is above zero, `loopbackHost`

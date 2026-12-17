@@ -69,6 +69,39 @@ import Testing
     #expect(items[2].modified != nil)
 }
 
+/// ssh takes any socket in the folder for a connection that was already checked, so a folder that someone
+/// else made or can write to must not be used.
+@Test func sharesConnectionsOnlyInAPrivateFolder() throws {
+    let s = try Sandbox()
+    let mode = { (path: String) in try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int }
+    let path = s.root.appendingPathComponent("tc").path
+    #expect(SFTP.controlDirectory(at: path) == path)
+    #expect(try mode(path) == 0o700)
+    #expect(SFTP.controlDirectory(at: path) == path) // there already, from an earlier launch
+    #expect(SFTP.controlDirectory(at: path, owner: getuid() + 1) == nil) // someone else's
+
+    // Open to others: a socket may have been put there, so closing it now would not help.
+    for open in [0o777, 0o770, 0o707, 0o755] {
+        let path = try s.dir("open-\(open)").path
+        try FileManager.default.setAttributes([.posixPermissions: open], ofItemAtPath: path)
+        #expect(SFTP.controlDirectory(at: path) == nil)
+        #expect(try mode(path) == open)
+    }
+    let link = s.root.appendingPathComponent("link").path
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: path)
+    #expect(SFTP.controlDirectory(at: link) == nil) // whoever made the link can point it elsewhere
+    #expect(SFTP.controlDirectory(at: try s.file("file").path) == nil)
+    #expect(SFTP.controlDirectory(at: s.root.appendingPathComponent("gone/tc").path) == nil)
+}
+
+@Test func withoutAPrivateFolderNoConnectionIsShared() {
+    let shared = SFTP.sshOptions(sharingIn: "/tmp/tc-501"), alone = SFTP.sshOptions(sharingIn: nil)
+    #expect(shared.contains("ControlMaster=auto") && shared.contains("ControlPath=/tmp/tc-501/%C"))
+    #expect(alone.contains("ControlMaster=no") && alone.contains("ControlPath=none"))
+    #expect(!alone.contains { $0.hasPrefix("ControlPersist") })
+    #expect(alone.contains("BatchMode=yes") && shared.contains("BatchMode=yes"))
+}
+
 @Test func quotesSFTPPaths() throws {
     #expect(try SFTP.quote(#"/a b/"q"\x"#) == #""/a b/\"q\"\\x""#)
     // A quote or backslash and a combining accent are one Character; they must still be escaped.
