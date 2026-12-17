@@ -92,6 +92,19 @@ public extension URL {
         return parent.path == standardizedFileURL.path ? nil : parent
     }
 
+    /// The entry of this folder that leads to `url`, for the cursor: its name when it is right here, the
+    /// first folder on the way when it is further down, nil when it is somewhere else.
+    func entry(towards url: URL) -> String? {
+        guard !isArchive, !isSearch, !url.isArchive, !url.isSearch, isSameMachine(as: url) else { return nil }
+        // By byte, like `Location.normalize`.
+        func parts(_ url: URL) -> [Substring.UTF8View] {
+            (url.isRemote ? url.remotePath : url.standardizedFileURL.path).utf8.split(separator: UInt8(ascii: "/"))
+        }
+        let here = parts(self), there = parts(url)
+        guard there.count > here.count, zip(here, there).allSatisfy({ $0.elementsEqual($1) }) else { return nil }
+        return String(Substring(there[here.count]))
+    }
+
     func child(_ name: String) -> URL {
         if isArchive { return .archive(archiveFile, path: (archivePath as NSString).appendingPathComponent(name)) }
         return isRemote ? .remote(host: host!, path: (remotePath as NSString).appendingPathComponent(name))

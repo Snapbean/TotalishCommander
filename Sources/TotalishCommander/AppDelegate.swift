@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let files = NSMenu(title: "Files")
         files.addItem(item("Quick Look", #selector(MainWindowController.toggleQuickLook(_:)), fkey: NSF3FunctionKey))
         files.addItem(item("Edit", #selector(MainWindowController.editFile(_:)), fkey: NSF4FunctionKey))
+        files.addItem(item("New File…", #selector(MainWindowController.newFile(_:)), fkey: NSF4FunctionKey, modifiers: .shift))
         files.addItem(item("Copy…", #selector(MainWindowController.copyFiles(_:)), fkey: NSF5FunctionKey))
         files.addItem(item("Pack…", #selector(MainWindowController.packFiles(_:)), fkey: NSF5FunctionKey, modifiers: .option))
         files.addItem(item("Move…", #selector(MainWindowController.moveFiles(_:)), fkey: NSF6FunctionKey))

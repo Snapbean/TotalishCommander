@@ -4,7 +4,7 @@ import Foundation
 /// what the panels show, so its menu item, and with it its key and its line in the command palette,
 /// is switched off where the command could only refuse.
 public enum FileCommand: CaseIterable, Sendable {
-    case copy, move, delete, edit, rename, multiRename, newFolder, pack
+    case copy, move, delete, edit, rename, multiRename, newFolder, newFile, pack
 
     /// Whether the command can work with the active panel showing `active` and the other one `other`.
     /// Archives are read-only: nothing in one is added, changed or deleted. Search results are a list
@@ -15,7 +15,7 @@ public enum FileCommand: CaseIterable, Sendable {
         case .copy: return isFolder(other)
         case .move: return isFolder(other) && !active.isArchive
         case .delete, .edit, .rename: return !active.isArchive
-        case .multiRename, .newFolder: return isFolder(active)
+        case .multiRename, .newFolder, .newFile: return isFolder(active)
         case .pack: return isFolder(active) && isFolder(other) && !active.isRemote && !other.isRemote
         }
     }

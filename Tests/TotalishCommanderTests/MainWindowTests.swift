@@ -84,6 +84,96 @@ import Testing
         #expect(controller.leftSide.tabs[0] === locked && locked.isLocked && locked.directory == shown)
     }
 
+    // MARK: - New file (⇧F4)
+
+    /// What ⇧F4 does once the name is typed. The editor is not opened here: the file it would get is noted.
+    private func createFile(_ name: String) async throws -> URL {
+        var opened: URL?
+        controller.createFile(name) { opened = $0 }
+        try await wait("\(name) is handed to the editor") { opened != nil }
+        return try #require(opened)
+    }
+
+    @Test func aNewFileIsCreatedEmptyAndTheCursorLandsOnIt() async throws {
+        let source = root.appendingPathComponent("source")
+        for name in ["a.txt", "z.txt"] { try Data("x".utf8).write(to: source.appendingPathComponent(name)) }
+        let panel = controller.left
+        panel.reload()
+        panel.table.moveCursor(to: 1)
+
+        let opened = try await createFile("notes.txt")
+
+        #expect(opened == source.appendingPathComponent("notes.txt"))
+        #expect(try Data(contentsOf: opened).isEmpty)
+        #expect(panel.items.map(\.name) == ["..", "a.txt", "notes.txt", "z.txt"])
+        #expect(panel.cursorItem?.name == "notes.txt")
+    }
+
+    @Test func anExistingFileIsOpenedAsItIsAndTheMarksStay() async throws {
+        let source = root.appendingPathComponent("source")
+        for name in ["a.txt", "notes.txt"] { try Data("kept".utf8).write(to: source.appendingPathComponent(name)) }
+        let panel = controller.left
+        panel.reload()
+        panel.markAll()
+        panel.table.moveCursor(to: 1)
+
+        let opened = try await createFile("notes.txt")
+
+        #expect(opened == source.appendingPathComponent("notes.txt"))
+        #expect(try Data(contentsOf: opened) == Data("kept".utf8))
+        #expect(panel.cursorItem?.name == "notes.txt" && panel.marked.count == 2)
+    }
+
+    @Test func aNewFileInANewFolderPutsTheCursorOnTheFolder() async throws {
+        let source = root.appendingPathComponent("source")
+        try Data("x".utf8).write(to: source.appendingPathComponent("a.txt"))
+        let panel = controller.left
+        panel.reload()
+
+        let opened = try await createFile("sub/deeper/notes.txt")
+
+        #expect(opened == source.appendingPathComponent("sub/deeper/notes.txt"))
+        #expect(try Data(contentsOf: opened).isEmpty)
+        #expect(panel.directory == source && panel.cursorItem?.name == "sub")
+    }
+
+    /// A locked tab keeps its folder, and a file can be created in it like anywhere else.
+    @Test func aNewFileOnARemoteMachineIsCreatedOverSFTPAlsoInALockedTab() async throws {
+        let source = root.appendingPathComponent("source")
+        try Data("x".utf8).write(to: source.appendingPathComponent("a.txt"))
+        let remote = URL.remote(host: SFTP.loopbackHost, path: source.path)
+        let panel = controller.left
+        panel.navigate(to: remote)
+        try await wait("the remote folder is listed") { panel.directory == remote }
+        controller.leftSide.toggleLock()
+        let tabs = controller.leftSide.tabs.count
+
+        let opened = try await createFile("notes.txt")
+
+        #expect(opened == remote.child("notes.txt")) // what F4 edits through a local copy
+        #expect(try Data(contentsOf: source.appendingPathComponent("notes.txt")).isEmpty)
+        try await wait("the cursor is on the new file") { panel.cursorItem?.name == "notes.txt" }
+        #expect(panel.directory == remote && panel.isLocked && controller.leftSide.tabs.count == tabs) // no new tab
+    }
+
+    /// Search results are a list, not a folder: nothing is created in them, as with F7.
+    @Test func newFileIsSwitchedOffInSearchResults() async throws {
+        let source = root.appendingPathComponent("source")
+        try Data("x".utf8).write(to: source.appendingPathComponent("found.txt"))
+        let item = NSMenuItem(title: "", action: #selector(MainWindowController.newFile(_:)), keyEquivalent: "")
+        #expect(controller.validateMenuItem(item))
+
+        controller.feed([source.appendingPathComponent("found.txt")], in: source)
+        try await wait("the results are shown") { controller.left.directory.isSearch }
+        #expect(!controller.validateMenuItem(item))
+
+        // With the find window in front, the key does not reach the panel behind it.
+        controller.left.navigate(to: source)
+        #expect(controller.validateMenuItem(item))
+        controller.finder.keyboardInTests = true
+        #expect(!controller.validateMenuItem(item))
+    }
+
     /// ⌘. in the find window is for the search. When that has ended, the key must not reach a transfer.
     @Test func inTheFindWindowCommandPeriodLeavesATransferAlone() async throws {
         let release = OSAllocatedUnfairLock(initialState: false)
@@ -197,9 +287,9 @@ import Testing
         try zip.run()
         zip.waitUntilExit()
         let panel = controller.left
-        let readOnly = ["New Folder…", "Move to Trash…", "Rename…", "Multi-Rename…"]
+        let readOnly = ["New Folder…", "New File…", "Move to Trash…", "Rename…", "Multi-Rename…"]
 
-        // In a folder, with the cursor on a file and files marked, the four can run …
+        // In a folder, with the cursor on a file and files marked, they can run …
         panel.reload()
         panel.markAll()
         panel.table.moveCursor(to: 1)

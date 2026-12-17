@@ -105,6 +105,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let bar = FunctionKeyBar(items: [
             ("F3", "View", #selector(toggleQuickLook(_:))),
             ("F4", "Edit", #selector(editFile(_:))),
+            ("⇧F4", "New File", #selector(newFile(_:))),
             ("F5", "Copy", #selector(copyFiles(_:))),
             ("F6", "Move", #selector(moveFiles(_:))),
             ("⇧F6", "Rename", #selector(renameFile(_:))),
@@ -365,7 +366,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         guard let item = active.cursorItem, !item.isDirectory else { return NSSound.beep() }
         if refusesChange(in: active) { return }
         if item.url.isRemote {
-            editRemote(item)
+            editRemote(item.url)
         } else {
             openInEditor(item.url)
         }
@@ -378,6 +379,42 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration()) { _, error in
             guard let error else { return }
             Task { @MainActor in self.showError("Cannot open \(url.lastPathComponent):\n\(error.localizedDescription)") }
+        }
+    }
+
+    /// ⇧F4: ask for a name, create that file empty unless it exists, and open it like F4.
+    @objc func newFile(_ sender: Any?) {
+        if refusesChange(in: active) || refusesResults(in: active) { return }
+        // The name under the cursor is offered, as in Total Commander: Return edits that file, another name a new one.
+        let suggestion = active.cursorItem.flatMap { $0.isDirectory || $0.isParentLink ? nil : $0.name } ?? ""
+        guard let name = Dialogs.prompt(title: "New file:", value: suggestion, confirm: "Edit"), !name.isEmpty else { return }
+        createFile(name) { [weak self] url in
+            if url.isRemote { self?.editRemote(url) } else { self?.openInEditor(url) }
+        }
+    }
+
+    /// Creates the file `name` (as typed: `a/b.txt` creates the folder too, like F7) in the active panel's
+    /// folder, puts the cursor on it and hands it to `open`. A file that exists is only handed on.
+    func createFile(_ name: String, open: @escaping (URL) -> Void) {
+        // "a/" is a folder: F7 creates those.
+        guard !name.hasSuffix("/") else { return showError("\"\(name)\" is the name of a folder, not of a file.") }
+        let url = Location.parse(name, relativeTo: active.directory)
+        let focus = active.directory.entry(towards: url)
+        let activity = beginActivity("Creating \(url.displayPath) …")
+        let origin = origin
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { Result { try Transfers.makeFile(url) } }.value
+            endActivity(activity)
+            switch result {
+            case .success(true):
+                finish([], focus: focus, from: origin)
+                open(url)
+            case .success(false):
+                origin.active?.reload(focus: focus) // nothing changed: the marks stay, the cursor goes to the file
+                open(url)
+            case .failure(let error):
+                finish([TransferError(source: url, message: error.localizedDescription)], from: origin)
+            }
         }
     }
 
@@ -666,22 +703,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 // MARK: - Editing remote files (F4)
 
 extension MainWindowController {
-    private func editRemote(_ item: FileItem) {
+    private func editRemote(_ url: URL) {
         // Already open: bring the same copy back instead of downloading over unsaved work.
-        if let edit = remoteEdits[item.url], edit.isAlive { return openInEditor(edit.local) }
+        if let edit = remoteEdits[url], edit.isAlive { return openInEditor(edit.local) }
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("TotalishCommander-edit/\(UUID().uuidString)")
-        let activity = beginActivity("Downloading \(item.name) for editing …")
+        let activity = beginActivity("Downloading \(url.lastPathComponent) for editing …")
         Task {
-            let result = await Task.detached { Result { try RemoteEdit(remote: item.url, folder: folder) } }.value
+            let result = await Task.detached { Result { try RemoteEdit(remote: url, folder: folder) } }.value
             endActivity(activity)
             switch result {
             case .success(let edit):
-                remoteEdits[item.url] = edit
+                remoteEdits[url] = edit
                 watchRemoteEdits()
                 openInEditor(edit.local)
             case .failure(let error):
-                showError("Cannot download \(item.url.displayPath):\n\(error.localizedDescription)")
+                showError("Cannot download \(url.displayPath):\n\(error.localizedDescription)")
             }
         }
     }
@@ -824,6 +861,8 @@ extension MainWindowController: NSMenuItemValidation {
             return applies(.rename) && active.cursorItem.map { !$0.isParentLink } ?? false
         case #selector(makeDirectory(_:)):
             return applies(.newFolder)
+        case #selector(newFile(_:)):
+            return applies(.newFile)
         case #selector(showCommandPalette(_:)):
             return window?.attachedSheet == nil
         case #selector(clearFilter(_:)):

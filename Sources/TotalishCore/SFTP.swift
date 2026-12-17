@@ -346,6 +346,33 @@ public enum SFTP {
         try run(url.host!, commands)
     }
 
+    /// Creates an empty file at `url`, and any missing parents, unless something is there already: an
+    /// existing file stays as it is. Returns whether the file was created. The empty file is sent under
+    /// another name and renamed without replacing, so a file that turns up meanwhile is not overwritten.
+    public static func makeFile(_ url: URL) throws -> Bool {
+        if let existing = try item(at: url) {
+            if existing.isDirectory { throw SFTPError(message: "\(url.displayPath) is a folder.") }
+            return false
+        }
+        let parent = url.parentDirectory ?? url
+        try makeDirectory(parent)
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent("tc-new-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: empty.path, contents: nil) else {
+            throw SFTPError(message: "Cannot write to \(empty.deletingLastPathComponent().path).")
+        }
+        defer { try? FileManager.default.removeItem(at: empty) }
+        let sent = try quote(parent.child(".tc-new-\(UUID().uuidString)").remotePath)
+        do {
+            // No "-p": the file gets the permissions a new file has there.
+            try run(url.host!, ["put \(quote(empty.path)) \(sent)", "rename -l \(sent) \(quote(url.remotePath))"])
+        } catch {
+            _ = try? run(url.host!, ["-rm \(sent)"])
+            if let existing = try? item(at: url), !existing.isDirectory { return false } // it turned up meanwhile
+            throw error
+        }
+        return true
+    }
+
     /// Deletes permanently (SFTP has no Trash). Folders are emptied recursively first.
     public static func remove(_ url: URL, isDirectory: Bool) throws {
         guard isDirectory else {
