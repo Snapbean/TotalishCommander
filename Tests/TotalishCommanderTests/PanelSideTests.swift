@@ -201,6 +201,20 @@ struct PanelSideTests {
         #expect(window.began == window.ended)
     }
 
+    /// Like the OneDrive link in the home folder: Enter goes into the folder, not to Finder.
+    @Test func enterOnASymlinkToAFolderOpensTheFolderInThePanel() throws {
+        defer { cleanUp() }
+        let link = root.appendingPathComponent("my files/to other")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("other"))
+        let (side, _) = side()
+        let panel = side.current
+        panel.table.moveCursor(to: try #require(panel.items.firstIndex { $0.name == "to other" }))
+
+        panel.tableOpenCurrent(panel.table)
+
+        #expect(panel.directory.path == link.path)
+    }
+
     @Test func anArchiveThatCannotBeReadGetsAMessageAndNoTabHoweverOftenItIsTried() async throws {
         defer { cleanUp() }
         let (side, window) = side()

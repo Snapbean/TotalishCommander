@@ -466,7 +466,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             if item.isDirectory { navigate(to: item.url) } else { delegate?.panelRequestsOpenRemoteFile(self, item) }
         } else if item.url.isRemote {
             openRemote(item)
-        } else if item.isDirectory && !NSWorkspace.shared.isFilePackage(atPath: item.url.path) {
+        } else if item.isDirectory && !NSWorkspace.shared.isFilePackage(atPath: item.url.resolvingSymlinksInPath().path) {
             navigate(to: item.url)
         } else if !item.isDirectory && Archive.isArchive(item.name) {
             navigate(to: .archive(item.url.standardizedFileURL))
@@ -639,7 +639,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard let item = cursorItem else { return }
         if !item.isParentLink {
             if marked.contains(item.url) { marked.remove(item.url) } else { marked.insert(item.url) }
-            if item.isDirectory, marked.contains(item.url), folderSizes[item.url] == nil { calculateSizes(of: [item.url], alert: false) }
+            // Not a link to a folder: it may lead to a whole disk.
+            if item.isDirectory, !item.isSymlink, marked.contains(item.url), folderSizes[item.url] == nil {
+                calculateSizes(of: [item.url], alert: false)
+            }
             table.reloadData(forRowIndexes: [row], columnIndexes: IndexSet(0..<table.numberOfColumns))
             updateStatus()
         }

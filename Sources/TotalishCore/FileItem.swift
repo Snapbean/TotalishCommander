@@ -9,7 +9,8 @@ public struct FileItem: Equatable, Sendable {
     public let modified: Date?
     /// The synthetic ".." entry pointing to the parent directory.
     public let isParentLink: Bool
-    /// Remote symlinks: SFTP listings don't say whether the target is a directory.
+    /// Remote symlinks: SFTP listings don't say whether the target is a directory. A local symlink to a
+    /// folder is listed as a directory.
     public let isSymlink: Bool
     /// `modified` is known to the day only: SFTP listings show no time for files older than half a year
     /// or dated after this Mac's clock.
@@ -20,6 +21,13 @@ public struct FileItem: Equatable, Sendable {
 
     /// What the entry is called in its list: its name, after the folder it is shown in.
     public var title: String { shownIn + name }
+
+    /// The entry as copying and comparing take it: a symlink is the link, not the folder the panel opens.
+    var unfollowed: FileItem {
+        guard isSymlink, isDirectory else { return self }
+        return FileItem(url: url, name: name, isDirectory: false, isHidden: isHidden, size: size, modified: modified,
+                        isParentLink: isParentLink, isSymlink: true, isDateOnly: isDateOnly, shownIn: shownIn)
+    }
 
     public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?,
                 isParentLink: Bool = false, isSymlink: Bool = false, isDateOnly: Bool = false, shownIn: String = "") {
@@ -112,25 +120,36 @@ public struct FileSortOrder: Equatable, Sendable {
 
 public enum DirectoryLister {
     private static let keys: [URLResourceKey] = [
-        .isDirectoryKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey,
+        .isDirectoryKey, .isSymbolicLinkKey, .isHiddenKey, .fileSizeKey, .contentModificationDateKey,
     ]
 
     /// Lists a directory: ".." first (unless at root), then directories, then files, each group sorted by `sort`.
     public static func list(_ directory: URL, showHidden: Bool, sort: FileSortOrder = .default) throws -> [FileItem] {
+        // Resolved: a folder that is itself a symlink (like the OneDrive link in the home folder) can't be
+        // listed otherwise. The entries come under their real paths either way, as through a link further up,
+        // which is how walks (copy, compare, search) name them too.
         let urls = try FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: keys, options: [])
+            at: directory.resolvingSymlinksInPath(), includingPropertiesForKeys: keys, options: [])
 
         var items: [FileItem] = urls.compactMap { url in
             let v = try? url.resourceValues(forKeys: Set(keys))
             let hidden = v?.isHidden ?? url.lastPathComponent.hasPrefix(".")
             if hidden && !showHidden { return nil }
+            // A symlink to a folder is listed and opened as the folder, like Total Commander does.
+            let isLink = v?.isSymbolicLink == true
+            var isDirectory = v?.isDirectory ?? false
+            if isLink {
+                var isDir: ObjCBool = false
+                isDirectory = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+            }
             return FileItem(
                 url: url,
                 name: url.lastPathComponent,
-                isDirectory: v?.isDirectory ?? false,
+                isDirectory: isDirectory,
                 isHidden: hidden,
                 size: Int64(v?.fileSize ?? 0),
-                modified: v?.contentModificationDate)
+                modified: v?.contentModificationDate,
+                isSymlink: isLink)
         }
 
         items = sort.sorted(items)

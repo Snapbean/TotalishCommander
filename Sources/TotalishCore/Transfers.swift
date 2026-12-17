@@ -202,7 +202,7 @@ public enum Transfers {
                 let taken = Set(try liveChildren(of: folder).map(\.name))
                 target = folder.child(freeName(for: target.lastPathComponent, isDirectory: source.isDirectory, taken: taken))
             }
-            if source.isDirectory && path(target).hasPrefix(path(src) + "/") {
+            if source.isDirectory && realPath(target).hasPrefix(realPath(src) + "/") {
                 throw SFTPError(message: "Cannot copy or move a folder into itself.")
             }
         }
@@ -499,9 +499,16 @@ public enum Transfers {
         url.isRemote ? url.remotePath : url.standardizedFileURL.path
     }
 
-    /// Whether `target` is `source` itself.
+    /// Like `path`, with the links on the way to a local entry resolved (not the entry itself, which is
+    /// copied as the link it may be): one file reached through a symlinked folder and by its real path is one.
+    private static func realPath(_ url: URL) -> String {
+        guard !url.isRemote, let parent = url.parentDirectory else { return path(url) }
+        return path(parent.resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent))
+    }
+
+    /// Whether `target` is `source` itself, also when one of them is reached through a symlinked folder.
     static func isSelf(_ source: URL, _ target: URL) -> Bool {
-        source.isSameMachine(as: target) && path(source) == path(target)
+        source.isSameMachine(as: target) && realPath(source) == realPath(target)
     }
 
     /// Moves within one machine (and, locally, one volume) are renames: instant, nothing to copy.
@@ -510,7 +517,8 @@ public enum Transfers {
         if source.isRemote { return true }
         let key: Set<URLResourceKey> = [.volumeIdentifierKey]
         let a = try? source.resourceValues(forKeys: key).volumeIdentifier
-        let b = try? (target.parentDirectory ?? target).resourceValues(forKeys: key).volumeIdentifier
+        // Resolved: a folder that is a symlink tells the volume the link is on, not the one it leads to.
+        let b = try? (target.parentDirectory ?? target).resolvingSymlinksInPath().resourceValues(forKeys: key).volumeIdentifier
         return a != nil && a?.isEqual(b) == true
     }
 
@@ -536,7 +544,7 @@ public enum Transfers {
     private static func liveChildren(of url: URL) throws -> [FileItem] {
         let items = url.isArchive ? try Archive.list(url, showHidden: true)
             : url.isRemote ? try SFTP.list(url, showHidden: true) : try DirectoryLister.list(url, showHidden: true)
-        return items.filter { !$0.isParentLink }
+        return items.filter { !$0.isParentLink }.map(\.unfollowed)
     }
 
     /// Renames onto a free name; an existing target the user chose to overwrite has been removed before.

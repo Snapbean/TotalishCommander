@@ -39,6 +39,57 @@ final class Sandbox: Sendable {
     #expect(withHidden.contains(".hidden"))
 }
 
+/// Like the OneDrive link macOS puts in the home folder: a link to a folder is listed with the folders,
+/// a link to a file (or to nothing) with the files.
+@Test func aSymlinkToAFolderIsListedAsAFolder() throws {
+    let s = try Sandbox()
+    let fm = FileManager.default
+    try fm.createSymbolicLink(at: s.root.appendingPathComponent("to folder"), withDestinationURL: try s.dir("real"))
+    try fm.createSymbolicLink(at: s.root.appendingPathComponent("to file"), withDestinationURL: try s.file("f.txt"))
+    try fm.createSymbolicLink(atPath: s.root.appendingPathComponent("dangling").path, withDestinationPath: "gone")
+    let items = try DirectoryLister.list(s.root, showHidden: false)
+    #expect(items.map(\.name) == ["..", "real", "to folder", "dangling", "f.txt", "to file"])
+    #expect(items.filter(\.isDirectory).map(\.name) == ["..", "real", "to folder"])
+
+    // Through the link, the entries come under their real paths, as walks name them, and a folder among
+    // them copies with what it holds.
+    try s.file("real/sub/inside.txt", "I")
+    let sub = try #require(try DirectoryLister.list(s.root.appendingPathComponent("to folder"), showHidden: false)
+        .first { $0.name == "sub" })
+    #expect(sub.url.resolvingSymlinksInPath().path == s.root.appendingPathComponent("real/sub").resolvingSymlinksInPath().path)
+    #expect(Transfers.transfer(.copy, plan: [(sub.url, s.root.appendingPathComponent("copy"))], policy: .skip).isEmpty)
+    #expect(s.read("copy/inside.txt") == "I")
+}
+
+/// One panel on a symlinked folder, the other on the real one: copying a file across is copying it onto
+/// itself, which keeps both, not a conflict whose overwrite would delete it. A move is refused.
+@Test func aFileReachedThroughALinkedFolderIsKnownAsItself() throws {
+    let s = try Sandbox()
+    let real = try s.dir("real")
+    try s.file("real/a.txt", "A")
+    let link = s.root.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    let plan: Transfers.Plan = [(link.appendingPathComponent("a.txt"), real.appendingPathComponent("a.txt"))]
+
+    #expect(try Transfers.conflicts(in: plan).isEmpty)
+    #expect(Transfers.transfer(.copy, plan: plan, policy: .overwrite).isEmpty)
+    #expect(s.read("real/a.txt") == "A" && s.read("real/a (2).txt") == "A")
+    let errors = Transfers.transfer(.move, plan: plan, policy: .overwrite)
+    #expect(errors.map(\.message).contains { $0.contains("the same") })
+    #expect(s.read("real/a.txt") == "A")
+}
+
+/// A link to a folder is copied as the link: what the folder holds can't be in conflict.
+@Test func aLinkToAFolderIsOneConflictNotTheFilesItLeadsTo() throws {
+    let s = try Sandbox()
+    try s.file("elsewhere/x.txt")
+    try FileManager.default.createSymbolicLink(at: try s.dir("source/A").appendingPathComponent("lnk"),
+                                               withDestinationURL: s.root.appendingPathComponent("elsewhere"))
+    try s.file("target/A/lnk/x.txt")
+    let conflicts = try Transfers.conflicts(in: [(s.root.appendingPathComponent("source/A"), s.root.appendingPathComponent("target/A"))])
+    #expect(conflicts.map(\.target.lastPathComponent) == ["lnk"])
+}
+
 @Test func splitsExtension() {
     let f = FileItem(url: URL(fileURLWithPath: "/x/archive.tar.gz"), name: "archive.tar.gz", isDirectory: false, isHidden: false, size: 0, modified: nil)
     #expect(f.baseName == "archive.tar" && f.fileExtension == "gz")
