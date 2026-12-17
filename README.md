@@ -60,6 +60,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌘= | Show the active panel's folder in the other panel |
 | F9 | Open a terminal in the active panel's folder (remote: `ssh` to the machine, in that folder) |
 | ⇧F9 | Command bar: type a command, Return runs it in the active panel's folder, Esc goes back to the panel |
+| ↑ / ↓ | In the command bar: the earlier commands, newest first; ↓ past the newest brings back the line you had typed |
 | ⇧F2 | Compare the two panels: marks what the other panel lacks or has in an older or different version |
 | ⌃S | Synchronize the two panels' folders, after a preview of every copy |
 | ⌘T | New tab in the active panel, showing the same folder |
@@ -322,6 +323,15 @@ shell over `ssh`), in the active panel's folder. Both panels refresh when it fin
 F9 for anything interactive. ⌘. or quitting the app terminates a running command; something a local command
 started in the background (`server &`) keeps running after the command line is done. Remote machines need a
 POSIX-like shell (sh, bash, zsh, fish). Umlauts and accents in a command reach the shell as you typed them.
+
+The command bar remembers what you ran: ↑ steps back through the earlier commands, newest first, ↓ forward
+again and, past the newest, back to the line you had typed before the first ↑, like a shell. A recalled line
+can be changed before Return runs it; the change is not kept when you step on. The last 500 commands are
+kept across launches in `~/Library/Application Support/TotalishCommander/command-history.txt`, one command per
+line, oldest first. Commands → Edit Command History… opens the file in your text editor; edit or delete lines
+and save, the file is re-read every time ↑ starts from the line you typed. A command run twice in a row is stored once. Not stored: a
+command with a line break in it (the file has one command per line) and a line starting with `#`, which is
+a comment to the shell and to the file. Commands run on remote panels go into the same history.
 
 ## Remote machines (Tailscale)
 
