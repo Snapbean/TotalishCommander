@@ -326,12 +326,17 @@ POSIX-like shell (sh, bash, zsh, fish). Umlauts and accents in a command reach t
 
 The command bar remembers what you ran: ↑ steps back through the earlier commands, newest first, ↓ forward
 again and, past the newest, back to the line you had typed before the first ↑, like a shell. A recalled line
-can be changed before Return runs it; the change is not kept when you step on. The last 500 commands are
-kept across launches in `~/Library/Application Support/TotalishCommander/command-history.txt`, one command per
-line, oldest first. Commands → Edit Command History… opens the file in your text editor; edit or delete lines
-and save, the file is re-read every time ↑ starts from the line you typed. A command run twice in a row is stored once. Not stored: a
-command with a line break in it (the file has one command per line) and a line starting with `#`, which is
-a comment to the shell and to the file. Commands run on remote panels go into the same history.
+can be changed before Return runs it; the change is not kept when you step on, and ⌘Z takes a recalled line
+back. Esc and leaving the field end the walk: the next ↑ starts again at the newest command. The last 500
+commands are kept across launches, one per line and oldest first, in
+`~/Library/Application Support/TotalishCommander/command-history.txt`. Commands → Edit Command History…
+opens the file in your text editor. Edit or delete lines and save; the file is read again every time ↑
+starts a walk. A command run twice in a row is stored once. Not stored: a command with a line break in it
+(the file has one command per line) and a line starting with `#`, a comment to the shell. In the file, lines
+starting with `#` are not commands either, and apart from the header they are not kept: comments you add
+are gone the next time a command is run. A file that cannot be read (no permission, or saved in an encoding
+other than UTF-8) is left untouched: ↑ recalls nothing and new commands are not stored until it is fixed.
+Commands run on remote panels go into the same history.
 
 ## Remote machines (Tailscale)
 
