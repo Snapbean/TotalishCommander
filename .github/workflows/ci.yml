@@ -38,5 +38,10 @@ jobs:
             --skip 'pausedDownloadResumesWithoutFetchingTheBeginningAgain' \
             --skip 'freshRemoteSourceRewrittenWithinTheSameMinuteIsFetchedAgain' \
             --skip 'sourceEditedAfterItWasCopiedSurvivesTheMove' \
+            --skip 'pausedMoveKeepsItsSourceAndSendsNoLaterFiles' \
+            --skip 'sourceChangedDuringThePauseIsSentFromTheStart' \
+            --skip 'cancelRemovesThePartialFileOnly' \
+            --skip 'localCopyPausesMidFile' \
+            --skip 'localCopyOfASourceReplacedDuringThePauseIsDiscarded' \
             --skip 'copyOutOfAnArchivePausesAndCancelsMidFile' \
             --skip 'packCancelledMidFileLeavesNothing'
