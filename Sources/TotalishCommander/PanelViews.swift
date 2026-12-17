@@ -127,6 +127,8 @@ final class ColumnHeaderCell: NSTableHeaderCell {
 final class FileCellView: NSTableCellView {
     private var _isMarked = false
     private var _isDimmed = false
+    /// False until the theme colors were first applied: a new label starts in the system label color.
+    private var colorsApplied = false
     var isMarked: Bool {
         get { _isMarked }
         set {
@@ -152,7 +154,7 @@ final class FileCellView: NSTableCellView {
         let changed = _isDimmed != dimmed || _isMarked != marked
         _isDimmed = dimmed
         _isMarked = marked
-        if force || changed || textField?.textColor == nil { applyColors() }
+        if force || changed || !colorsApplied { applyColors() }
     }
 
     private func applyColors() {
@@ -165,6 +167,7 @@ final class FileCellView: NSTableCellView {
         case (false, false): color = _isDimmed ? Theme.dimText : Theme.text
         }
         textField?.textColor = color
+        colorsApplied = textField != nil
     }
 }
 

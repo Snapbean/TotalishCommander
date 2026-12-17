@@ -325,6 +325,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         }
         allItems = sortOrder.key == .size && !folderSizes.isEmpty ? sortOrder.sorted(list, folderSizes: folderSizes) : list
         items = visible(allItems)
+        if !target.needsLocalCopy { Self.forgetLocalIcons(in: target) } // a reload shows changed icons too
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
         header.label.stringValue = directory.displayPath
         table.reloadData()
@@ -381,7 +382,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
             let liveFocus = focus ?? cursorItem?.title
             switch result {
             case .success(let list):
-                apply(list, at: target, focus: liveFocus, keepSizes: keepSizes)
+                // Sorted under the order of when it started: the user may have chosen another since.
+                let sorted = sort == sortOrder ? list : sortOrder.sorted(list, folderSizes: [:])
+                apply(sorted, at: target, focus: liveFocus, keepSizes: keepSizes)
             case .failure:
                 // Directory vanished or became unreadable: fall back to the synchronous walk-up path.
                 reload(focus: liveFocus, keepSizes: keepSizes)
@@ -401,8 +404,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let order = FileSortOrder(key: key, ascending: d.ascending)
         guard order != sortOrder else { return }
         sortOrder = order
-        // Supersede any in-flight background reload that was sorted under the old order.
-        if !isLoadingRemote { loadGeneration += 1 }
+        // A background reload still running was sorted under the old order: it re-sorts its result.
         delegate?.panelDidChangeSort(self)
         let cursorName = cursorItem?.title
         allItems = order.sorted(allItems, folderSizes: folderSizes)
@@ -647,12 +649,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         updateStatus()
     }
 
-    /// Redraws the visible rows in place. Unlike `reloadData()` this leaves the cursor where it is.
+    /// Redraws the rows that have views in place. Unlike `reloadData()` this leaves the cursor where it is.
+    /// Rows the table prepared beyond the visible ones (for scrolling) are redrawn too, or they would keep
+    /// their old content; rows without a view get theirs fresh when they are shown.
     private func redrawRows() {
-        let visible = table.rows(in: table.visibleRect)
-        guard visible.length > 0 else { return }
-        table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
-                         columnIndexes: IndexSet(0..<table.numberOfColumns))
+        var rows = IndexSet()
+        table.enumerateAvailableRowViews { _, row in rows.insert(row) }
+        guard !rows.isEmpty else { return }
+        table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(0..<table.numberOfColumns))
     }
 
     // MARK: - FileTableViewDelegate
@@ -747,44 +751,21 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private static let folderIcon = NSWorkspace.shared.icon(for: .folder)
     private static let symlinkIcon = NSWorkspace.shared.icon(for: .symbolicLink)
     private static var extensionIcons: [String: NSImage] = [:]
-    private static var bundleIcons: [String: NSImage] = [:]
-    private static let bundleExtensions: Set<String> = [
-        "app", "prefpane", "bundle", "framework", "pkg", "mpkg", "rtfd", "pages", "numbers", "key",
-        "xcodeproj", "xcworkspace", "playground", "photoslibrary", "tvlibrary", "musiclibrary", "fcpbundle",
-    ]
-    private static let specialFolderPaths: Set<String> = {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        var paths: Set<String> = ["/Applications", "/Library", "/System", "/Users", home.path]
-        for name in ["Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"] {
-            paths.insert(home.appendingPathComponent(name).path)
-        }
-        return paths
-    }()
+    private static var localIcons: [String: NSImage] = [:]
 
-    /// Cached icon lookup: packages/apps and standard macOS folders get their real icon (cached by path);
-    /// regular files and folders reuse cached UTType/system icons so scrolling avoids per-row LaunchServices queries.
+    /// Local files and folders get their real Finder icon (custom folder icons, apps and other bundles,
+    /// links, executables), cached by path so scrolling doesn't ask LaunchServices again for each row.
+    /// Remote files and those in an archive get the icon of their type, cached by extension.
     private static func icon(for item: FileItem) -> NSImage {
-        if item.isDirectory {
-            if !item.url.needsLocalCopy {
-                let path = item.url.path
-                let isSpecial = specialFolderPaths.contains(path)
-                let isBundle: Bool
-                if !isSpecial, let dot = item.name.utf8.lastIndex(of: 0x2E) {
-                    let ext = String(item.name[item.name.utf8.index(after: dot)...]).lowercased()
-                    isBundle = bundleExtensions.contains(ext)
-                } else {
-                    isBundle = false
-                }
-                if isSpecial || isBundle {
-                    if let cached = bundleIcons[path] { return cached }
-                    if bundleIcons.count >= 256 { bundleIcons.removeAll(keepingCapacity: true) }
-                    let img = NSWorkspace.shared.icon(forFile: path)
-                    bundleIcons[path] = img
-                    return img
-                }
-            }
-            return folderIcon
+        if !item.url.needsLocalCopy {
+            let path = item.url.path
+            if let cached = localIcons[path] { return cached }
+            if localIcons.count >= 4096 { localIcons.removeAll(keepingCapacity: true) }
+            let img = NSWorkspace.shared.icon(forFile: path)
+            localIcons[path] = img
+            return img
         }
+        if item.isDirectory { return folderIcon }
         if item.isSymlink { return symlinkIcon }
         let ext = item.fileExtension.lowercased()
         if let cached = extensionIcons[ext] { return cached }
@@ -792,6 +773,14 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         let img = NSWorkspace.shared.icon(for: (ext.isEmpty ? nil : UTType(filenameExtension: ext)) ?? .data)
         extensionIcons[ext] = img
         return img
+    }
+
+    /// Forgets the cached icons of local files: after a reload an icon may have changed (a new custom
+    /// folder icon, a file renamed to another type under the same path).
+    static func forgetLocalIcons(in directory: URL) {
+        let prefix = directory.standardizedFileURL.path.hasSuffix("/") ? directory.standardizedFileURL.path
+            : directory.standardizedFileURL.path + "/"
+        localIcons = localIcons.filter { !$0.key.hasPrefix(prefix) }
     }
 
     private func makeCell(_ id: NSUserInterfaceItemIdentifier, withIcon: Bool) -> FileCellView {

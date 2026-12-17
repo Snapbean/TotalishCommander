@@ -467,7 +467,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         UserDefaults.standard.set(show, forKey: Keys.hidden)
         for panel in leftSide.tabs + rightSide.tabs {
             panel.showHidden = show
-            if panel.isListed { panel.reload() }
+            // Background tabs never listed get the setting when shown; the shown ones are listed again,
+            // which also retries one whose folder could not be listed.
+            if panel.isListed || panel === left || panel === right { panel.reload() }
         }
     }
 
@@ -518,8 +520,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         return isExplicit || exists ? [typed] + rows : rows + [typed]
     }
 
-    private func currentHistoryStamp() -> (mtime: Date?, size: Int64)? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: historyFile.path) else { return nil }
+    private func currentHistoryStamp() -> (mtime: Date?, size: Int64)? { Self.stamp(of: historyFile) }
+
+    private nonisolated static func stamp(of file: URL) -> (mtime: Date?, size: Int64)? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path) else { return nil }
         return (attrs[.modificationDate] as? Date, (attrs[.size] as? NSNumber)?.int64Value ?? 0)
     }
 
@@ -537,33 +541,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
         let file = historyFile
         let alive = historyAlive
         if sync {
-            historySaveQueue.sync {
-                Self.writeHistory(text, to: file, alive: alive)
-            }
-            historyFileStamp = currentHistoryStamp()
+            let written = historySaveQueue.sync { Self.writeHistory(text, to: file, alive: alive) }
+            if let written { historyFileStamp = written }
             return
         }
         pendingHistoryWrites += 1
         historySaveQueue.async { [weak self] in
-            Self.writeHistory(text, to: file, alive: alive)
+            // The stamp of this very write: an edit the user saves later must not pass for it.
+            let written = Self.writeHistory(text, to: file, alive: alive)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.pendingHistoryWrites -= 1
-                if self.pendingHistoryWrites == 0 {
-                    self.historyFileStamp = self.currentHistoryStamp()
-                }
+                if let written { self.historyFileStamp = written }
             }
         }
     }
 
-    private nonisolated static func writeHistory(_ text: String, to file: URL, alive: OSAllocatedUnfairLock<Bool>) {
-        guard alive.withLock({ $0 }) else { return }
+    /// Waits for the visited folders still being written, so quitting right after a visit keeps it.
+    func flushHistory() {
+        historySaveQueue.sync {}
+    }
+
+    /// Writes the history; returns the file's stamp right after the write, nil when nothing was written.
+    private nonisolated static func writeHistory(_ text: String, to file: URL,
+                                                 alive: OSAllocatedUnfairLock<Bool>) -> (mtime: Date?, size: Int64)? {
+        guard alive.withLock({ $0 }) else { return nil }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             try text.write(to: file, atomically: true, encoding: .utf8)
+            return stamp(of: file)
         } catch {
             NSLog("Cannot save visited folders: \(error.localizedDescription)")
+            return nil
         }
     }
 

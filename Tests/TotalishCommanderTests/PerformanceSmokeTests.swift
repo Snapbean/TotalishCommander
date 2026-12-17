@@ -33,7 +33,9 @@ import Testing
         for row in 0..<panel.items.count {
             for col in panel.table.tableColumns {
                 let cell = try #require(panel.tableView(panel.table, viewFor: col, row: row) as? FileCellView)
-                #expect(cell.textField?.textColor != nil)
+                // A new cell's label starts in the system label color: it must get the theme's.
+                #expect(cell.textField?.textColor != .labelColor)
+                #expect([Theme.text, Theme.dimText, Theme.marked].contains(cell.textField?.textColor))
                 if col.identifier.rawValue == "name" {
                     #expect(cell.imageView?.image != nil)
                 }
@@ -80,12 +82,13 @@ import Testing
         try await wait("background reload adds c.md") { panel.items.contains { $0.name == "c.md" } }
         #expect(panel.cursorItem?.name == "a.txt")
 
-        // Changing sort while a background reload is in flight supersedes the old-order reload.
+        // Changing sort while a background reload is in flight: its result still arrives, in the new order.
+        try Data("dddd".utf8).write(to: root.appendingPathComponent("d.csv"))
         panel.reloadInBackground(keepSizes: true)
         panel.sort(by: .ext)
-        try await Task.sleep(for: .milliseconds(100))
+        try await wait("background reload adds d.csv") { panel.items.contains { $0.name == "d.csv" } }
         #expect(panel.sortOrder.key == .ext)
-        #expect(panel.items.dropFirst().map(\.fileExtension) == ["log", "md", "txt"])
+        #expect(panel.items.dropFirst().map(\.fileExtension) == ["csv", "log", "md", "txt"])
     }
 
     @Test func locationPickerAndCommandPaletteCellReuseKeepsColors() throws {
@@ -158,6 +161,8 @@ import Testing
         // MainWindowController async visited-folders.txt write + windowDidBecomeKey background refresh.
         let histFile = root.appendingPathComponent("visited-folders.txt")
         let wc = MainWindowController(historyFile: histFile)
+        // Both shown panels in scratch folders: toggling hidden files lists them again, and must not list the user's.
+        wc.right.navigate(to: d1)
         wc.left.navigate(to: d1)
         wc.left.navigate(to: d2)
         try await wait("async visited-folders.txt is written") {

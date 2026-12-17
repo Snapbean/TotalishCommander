@@ -432,8 +432,9 @@ enum ArchiveListing {
 
         let monthStart = i
         guard SFTPListing.skipToken(&i, end, utf8), utf8.distance(from: monthStart, to: i) == 3,
-              let month = SFTPListing.monthNumber(utf8, from: monthStart),
+              SFTPListing.isMonthToken(utf8, from: monthStart),
               SFTPListing.skipSpaces(&i, end, utf8) else { return nil }
+        let month = SFTPListing.monthNumber(utf8, from: monthStart) // nil in another language: no date
 
         let dayStart = i
         guard let day = SFTPListing.parseSmallInt(&i, end, utf8, maxDigits: 2), i != dayStart,
@@ -460,7 +461,7 @@ enum ArchiveListing {
         // two lines in a listing, and it is of no use but to deceive.
         guard let path = normalized(name),
               !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { return nil }
-        let modified = dates.date(month: month, day: day, timeOrYear: parsedTime, allowFutureHalfYear: true)
+        let modified = month.flatMap { dates.date(month: $0, day: day, timeOrYear: parsedTime, allowFutureHalfYear: true) }
         return ArchiveEntry(
             path: path,
             member: name.hasSuffix("/") ? String(name.dropLast()) : name,

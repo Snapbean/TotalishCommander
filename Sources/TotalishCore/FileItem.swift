@@ -57,8 +57,9 @@ public struct FileItem: Equatable, Sendable {
     }
 
     /// Splits a file name into (baseName, fileExtension) without NSString bridging.
-    /// Matches NSString.pathExtension: dotfiles (".zshrc", "..foo") and trailing-dot names ("foo.") have no extension.
-    private static func splitName(_ name: String) -> (String, String) {
+    /// Matches NSString.pathExtension: dotfiles (".zshrc", "..foo"), trailing-dot names ("foo.") and names whose
+    /// last dot is followed by a space, a slash or a bidi control ("Report v2.1 final") have no extension.
+    static func splitName(_ name: String) -> (String, String) {
         let utf8 = name.utf8
         guard let dot = utf8.lastIndex(of: UInt8(ascii: ".")),
               utf8[..<dot].contains(where: { $0 != UInt8(ascii: ".") }) else {
@@ -68,8 +69,19 @@ public struct FileItem: Equatable, Sendable {
         guard afterDot != utf8.endIndex else {
             return (name, "")
         }
-        return (String(name[..<dot]), String(name[afterDot...]))
+        let ext = name[afterDot...]
+        // Bytes >= 0x80 are rare in extensions: only then look at the scalars.
+        if ext.utf8.contains(where: { $0 == 0x20 || $0 == 0x2F || $0 >= 0x80 }),
+           ext.unicodeScalars.contains(where: { notInExtension.contains($0.value) }) {
+            return (name, "")
+        }
+        return (String(name[..<dot]), String(ext))
     }
+
+    /// Characters NSString.pathExtension does not accept in an extension: space, "/" and the bidi controls.
+    private static let notInExtension: Set<UInt32> = [
+        0x20, 0x2F, 0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069,
+    ]
 }
 
 public enum SortKey: String, Sendable, CaseIterable {

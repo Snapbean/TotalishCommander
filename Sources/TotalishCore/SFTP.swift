@@ -380,11 +380,13 @@ public enum SFTPListing {
         // Column 5: size (\d+)
         guard let size = parseInt64(&i, end, utf8), skipSpaces(&i, end, utf8) else { return nil }
 
-        // Column 6: month ([A-Za-z]{3})
+        // Column 6: month ([A-Za-z]{3}). A server that doesn't list in English ("Dez", "ene") still
+        // lists the file: only its date is left out.
         let monthStart = i
         guard skipToken(&i, end, utf8), utf8.distance(from: monthStart, to: i) == 3,
-              let month = monthNumber(utf8, from: monthStart),
+              isMonthToken(utf8, from: monthStart),
               skipSpaces(&i, end, utf8) else { return nil }
+        let month = monthNumber(utf8, from: monthStart)
 
         // Column 7: day (\d{1,2})
         let dayStart = i
@@ -417,7 +419,7 @@ public enum SFTPListing {
         let url = path.hasPrefix("/") && directory.isRemote
             ? URL.remote(host: directory.host!, path: Location.normalize(String(path)))
             : directory.child(name)
-        let modified = dates.date(month: month, day: day, timeOrYear: parsedTime)
+        let modified = month.flatMap { dates.date(month: $0, day: day, timeOrYear: parsedTime) }
         return FileItem(
             url: url,
             name: name,
@@ -502,6 +504,17 @@ public enum SFTPListing {
     }
 
     @inline(__always)
+    /// Whether the three bytes at `start` are ASCII letters, the shape of a month column in any language.
+    static func isMonthToken(_ utf8: Substring.UTF8View, from start: Substring.UTF8View.Index) -> Bool {
+        var i = start
+        for _ in 0..<3 {
+            let b = utf8[i] | 0x20 // lowercase
+            guard b >= 0x61 && b <= 0x7A else { return false }
+            i = utf8.index(after: i)
+        }
+        return true
+    }
+
     static func monthNumber(_ utf8: Substring.UTF8View, from start: Substring.UTF8View.Index) -> Int? {
         let i1 = utf8.index(after: start)
         let i2 = utf8.index(after: i1)

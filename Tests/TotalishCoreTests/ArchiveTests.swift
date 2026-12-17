@@ -943,3 +943,12 @@ func packsMarkedEntriesIntoANewArchive(name: String) throws {
         #expect(s.read("elsewhere/victim.txt") == "precious")
     }
 }
+
+@Test func keepsArchiveEntriesWithMonthsNotInEnglish() {
+    let entries = ArchiveListing.parse("""
+        -rw-r--r--  0 501    20         12 Dez  1 10:05 rechnung.txt
+        -rw-r--r--  0 501    20         12 Jun  1 10:05 june.txt
+        """, now: june2026)
+    #expect(entries["rechnung.txt"]?.size == 12 && entries["rechnung.txt"]?.modified == nil)
+    #expect(entries["june.txt"]?.modified != nil)
+}
