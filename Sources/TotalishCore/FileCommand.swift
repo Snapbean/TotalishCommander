@@ -33,6 +33,22 @@ public enum CopyInPlace {
         return (name, name.utf16.count - suffix)
     }
 
+    /// What the answer `input` of the dialog means for `sources` in `folder`, whose entries are `siblings`.
+    /// - Several files go into the folder that was typed, made if missing (`intoFolder` is false: the
+    ///   transfer makes it). One file is copied under the name that was typed.
+    /// - One file with an answer ending in "/" goes into that folder too, which is made for it (`intoFolder`).
+    /// - The name of the file itself, in whatever spelling its volume takes for it, keeps both: the copy
+    ///   gets the free name the dialog would have proposed. A folder would otherwise be copied into itself.
+    public static func destination(for input: String, sources: [URL], isDirectory: Bool, in folder: URL,
+                                   siblings: [String]) -> (target: URL, intoFolder: Bool) {
+        let target = Location.parse(input, relativeTo: folder)
+        guard sources.count == 1 else { return (target, false) }
+        if input.utf8.last == UInt8(ascii: "/") { return (target, true) }
+        guard Transfers.isSelf(sources[0], target), let parent = sources[0].parentDirectory else { return (target, false) }
+        let name = Transfers.freeName(for: sources[0].lastPathComponent, isDirectory: isDirectory, taken: Set(siblings))
+        return (parent.child(name), false)
+    }
+
     /// The entry of `folder` that `target` is or lies below, for putting the cursor on it afterwards:
     /// the new copy itself, or the first folder on the way to it. Nil when the target is somewhere else.
     public static func entry(of folder: URL, holding target: URL) -> String? {

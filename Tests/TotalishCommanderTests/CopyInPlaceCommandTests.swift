@@ -26,7 +26,7 @@ import Testing
         for (name, content) in [("a.txt", "A"), ("b.txt", "B")] {
             try Data(content.utf8).write(to: source.appendingPathComponent(name))
         }
-        Self.forgetSavedTabs() // a locked tab another suite left behind would open new tabs here
+        Self.forgetSavedTabs() // a locked tab saved by another suite would open new tabs here
         controller = MainWindowController(historyFile: root.appendingPathComponent("visited-folders.txt"))
         controller.left.navigate(to: source)
         controller.right.navigate(to: root.appendingPathComponent("target"))
@@ -38,8 +38,9 @@ import Testing
         Self.forgetSavedTabs()
     }
 
-    /// The window saves its tabs, with their locks, in the defaults that all test suites share: these
-    /// tests neither start from what another suite saved nor leave their scratch folders there.
+    /// The window saves its tabs in the defaults that all test suites share. These tests don't start from
+    /// what was saved there before and remove what they saved when they end; while one runs, its scratch
+    /// folders are there for a suite that starts meanwhile. None of them locks a tab.
     private nonisolated static func forgetSavedTabs() {
         for key in ["leftTabs", "rightTabs"] { UserDefaults.standard.removeObject(forKey: key) }
     }
@@ -120,18 +121,41 @@ import Testing
         #expect(panel.marked.map(\.lastPathComponent) == ["a.txt"]) // the hidden mark stays
     }
 
-    @Test func aLockedTabStaysWhereItIsAndGetsTheCopy() async throws {
-        controller.leftSide.toggleLock()
-        let locked = panel
-        let item = try cursor(on: "b.txt")
-        controller.copyInPlace([item.url], to: "b (2).txt", from: controller.origin)
-        try await wait("the cursor is on the copy") { locked.cursorItem?.name == "b (2).txt" }
-        #expect(read("source/b (2).txt") == "B")
-        #expect(controller.leftSide.tabs.count == 1)
-        #expect(locked.isLocked)
-        #expect(locked.directory.path == source.path)
-        controller.leftSide.toggleLock() // the lock is saved with the tabs: not left behind for other tests
-        #expect(!locked.isLocked)
+    /// One file with a slash at the end of the answer goes into that folder, which is made for it.
+    @Test func aSlashAtTheEndPutsTheFileIntoAFolderMadeForIt() async throws {
+        let item = try cursor(on: "a.txt")
+        controller.copyInPlace([item.url], to: "backup/", from: controller.origin)
+        try await wait("the cursor is on the new folder") { panel.cursorItem?.name == "backup" }
+        #expect(panel.cursorItem?.isDirectory == true)
+        #expect(read("source/backup/a.txt") == "A" && read("source/a.txt") == "A")
+    }
+
+    /// The own name keeps both, for a folder too (which would otherwise be copied into itself), and the
+    /// cursor ends on the copy, not on the name that was typed.
+    @Test func theOwnNameKeepsBothAndTheCursorEndsOnTheCopy() async throws {
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("docs"), withIntermediateDirectories: true)
+        try Data("D".utf8).write(to: source.appendingPathComponent("docs/d.txt"))
+        try Data("H".utf8).write(to: source.appendingPathComponent(".a (2).txt")) // hidden, and not in the way
+        try Data("H".utf8).write(to: source.appendingPathComponent(".hidden"))
+        panel.reload()
+        var item = try cursor(on: "docs")
+        controller.copyInPlace([item.url], to: "docs", from: controller.origin)
+        try await wait("the cursor is on the copy of the folder") { panel.cursorItem?.name == "docs (2)" }
+        #expect(read("source/docs (2)/d.txt") == "D" && read("source/docs/d.txt") == "D")
+        #expect(read("source/docs/docs/d.txt") == nil)
+
+        item = try cursor(on: "a.txt")
+        controller.copyInPlace([item.url], to: "a.txt", from: controller.origin)
+        try await wait("the cursor is on the copy of the file") { panel.cursorItem?.name == "a (2).txt" }
+        #expect(read("source/a (2).txt") == "A")
+    }
+
+    /// On this Mac the folder itself is asked for the names that are taken: one the panel does not list
+    /// (a hidden file, a file that has just arrived) is passed over too.
+    @Test func theProposalPassesOverNamesThePanelDoesNotList() throws {
+        try Data("x".utf8).write(to: source.appendingPathComponent("a (2).txt"))
+        #expect(!panel.allItems.contains { $0.name == "a (2).txt" })
+        #expect(controller.copyInPlaceProposal(for: try cursor(on: "a.txt")).name == "a (3).txt")
     }
 
     /// The cursor belongs to the folder the copy was started in: in another folder the tab went to
@@ -146,13 +170,11 @@ import Testing
         controller.copyInPlace([item.url], to: "a (2).txt", from: origin)
         panel.navigate(to: other) // before the copy has ended: its plan is still being made
         _ = try cursor(on: "zz.txt")
-        _ = try cursor(on: "zz.txt")
 
         try await wait("the copy is made") { read("source/a (2).txt") == "A" && controller.transfers.jobs.isEmpty }
         try await Task.sleep(for: .milliseconds(200))
         #expect(panel.directory.path == other.path)
-        // Where any transfer leaves the cursor of a tab it did not copy into; not on the namesake of the copy.
-        #expect(panel.cursorItem?.name != "a (2).txt")
+        #expect(panel.cursorItem?.name == "zz.txt") // not on the namesake of the copy
     }
 
     @Test func onARemotePanelTheCopyIsMadeOnThatMachine() async throws {

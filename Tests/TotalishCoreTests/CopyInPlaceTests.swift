@@ -156,4 +156,96 @@ struct CopyInPlaceTests {
         #expect(s.read("f/backup/a.txt") == "A")
         #expect(!s.exists("f/backup/backup"))
     }
+
+    // MARK: - What the answer means
+
+    @Test func theAnswerIsANameForOneFileAndAFolderForSeveralOrWithASlash() throws {
+        let s = try Sandbox()
+        let (a, b) = (try s.file("f/a.txt", "A"), try s.file("f/b.txt", "B"))
+        let folder = s.root.appendingPathComponent("f")
+        func destination(_ input: String, _ sources: [URL], isDirectory: Bool = false) -> (target: URL, intoFolder: Bool) {
+            CopyInPlace.destination(for: input, sources: sources, isDirectory: isDirectory, in: folder,
+                                    siblings: ["a.txt", "b.txt", "a (2).txt"])
+        }
+        #expect(destination("c.txt", [a]) == (Location.parse("c.txt", relativeTo: folder), false))
+        #expect(destination("backup", [a, b]) == (Location.parse("backup", relativeTo: folder), false))
+        // One file with a slash at the end goes into that folder, not under that name.
+        #expect(destination("backup/", [a]) == (Location.parse("backup", relativeTo: folder), true))
+        // Its own name keeps both, under the name the dialog would have proposed.
+        #expect(destination("a.txt", [a]) == (Location.parse("a (3).txt", relativeTo: folder), false))
+        #expect(destination("./a.txt", [a]) == (Location.parse("a (3).txt", relativeTo: folder), false))
+        #expect(destination("b.txt", [a]) == (Location.parse("b.txt", relativeTo: folder), false))
+    }
+
+    @Test func aSlashAtTheEndPutsOneFileIntoAFolderMadeForIt() throws {
+        let s = try Sandbox()
+        let source = try s.file("f/a.txt", "A")
+        let folder = s.root.appendingPathComponent("f")
+        let plan = try Transfers.plan(sources: [source], into: Location.parse("backup/2026/", relativeTo: folder))
+        #expect(plan.map(\.target.lastPathComponent) == ["a.txt"])
+        #expect(Transfers.transfer(.copy, plan: plan, policy: .skip, choices: [:]).isEmpty)
+        #expect(s.read("f/backup/2026/a.txt") == "A")
+        // A file of that name is no folder, and is left alone.
+        #expect(throws: (any Error).self) { try Transfers.plan(sources: [source], into: folder.appendingPathComponent("a.txt")) }
+        #expect(s.read("f/a.txt") == "A")
+    }
+
+    // MARK: - Another spelling of the own name, on a volume that ignores case
+
+    private func ignoresCase(_ s: Sandbox) throws -> Bool {
+        try s.root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == false
+    }
+
+    @Test func overwritingAnotherSpellingOfTheOwnNameKeepsTheFile() throws {
+        let s = try Sandbox()
+        guard try ignoresCase(s) else { return }
+        let source = try s.file("f/a.txt", "A")
+        let folder = s.root.appendingPathComponent("f")
+        let target = Location.parse("A.txt", relativeTo: folder)
+        #expect(Transfers.isSelf(source, target))
+        let plan = try Transfers.plan(sources: [source], destination: target)
+        #expect(try Transfers.conflicts(in: plan).isEmpty) // nothing to ask: it is the file itself
+        let errors = Transfers.transfer(.copy, plan: plan, policy: .overwrite)
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(s.read("f/a.txt") == "A" && s.read("f/A (2).txt") == "A") // kept both, like its own name
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["A (2).txt", "a.txt"])
+        // The dialog's answer is read the same way.
+        let typed = CopyInPlace.destination(for: "A.TXT", sources: [source], isDirectory: false, in: folder, siblings: ["a.txt"])
+        #expect(typed.target.lastPathComponent == "a (2).txt")
+
+        // A move onto it loses nothing either.
+        let moved = Transfers.transfer(.move, plan: [(source, target)], policy: .overwrite)
+        #expect(moved.count == 1)
+        #expect(s.read("f/a.txt") == "A")
+        // Another file with the same content is still another file.
+        let other = try s.file("f/b.txt", "A")
+        #expect(!Transfers.isSelf(source, other))
+        #expect(!Transfers.isSelf(source, try s.file("g/A.txt", "A")))
+    }
+
+    @Test func aFolderUnderAnotherSpellingOfItsNameIsNeitherOverwrittenNorCopiedIntoItself() throws {
+        let s = try Sandbox()
+        guard try ignoresCase(s) else { return }
+        try s.file("f/Docs/sub/a.txt", "A")
+        let file = try s.file("f/b.txt", "B")
+        let folder = s.root.appendingPathComponent("f")
+        let docs = folder.appendingPathComponent("Docs")
+
+        // Onto itself, as a plan that names it directly: both are kept, no file of it is asked about or removed.
+        let direct: Transfers.Plan = [(docs, folder.appendingPathComponent("docs"))]
+        #expect(try Transfers.conflicts(in: direct).isEmpty)
+        var errors = Transfers.transfer(.copy, plan: direct, policy: .overwrite)
+        #expect(errors.isEmpty, "\(errors)")
+        #expect(s.read("f/Docs/sub/a.txt") == "A" && s.read("f/docs (2)/sub/a.txt") == "A")
+
+        // Marked together with a file and typed as where they go: not into itself, the file arrives.
+        let plan = try Transfers.plan(sources: [docs, file], destination: Location.parse("docs/", relativeTo: folder))
+        errors = Transfers.transfer(.copy, plan: plan, policy: .overwrite)
+        #expect(errors.map(\.description) == ["Docs: Cannot copy or move a folder into itself."])
+        #expect(s.read("f/Docs/b.txt") == "B" && s.read("f/Docs/sub/a.txt") == "A")
+        #expect(!s.exists("f/Docs/Docs"))
+        // The dialog's answer for the folder alone: a copy next to it.
+        let typed = CopyInPlace.destination(for: "docs", sources: [docs], isDirectory: true, in: folder, siblings: ["Docs", "docs (2)"])
+        #expect(typed.target.lastPathComponent == "Docs (3)" && !typed.intoFolder)
+    }
 }

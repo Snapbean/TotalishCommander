@@ -26,16 +26,26 @@ extension MainWindowController {
 
     /// The new name ⇧F5 proposes for `item`. Names the quick filter hides are taken too.
     func copyInPlaceProposal(for item: FileItem) -> (name: String, baseLength: Int) {
-        CopyInPlace.proposal(for: item, siblings: active.allItems.map(\.name))
+        CopyInPlace.proposal(for: item, siblings: Self.names(in: active))
+    }
+
+    /// The names in the folder `panel` shows. On this Mac with the hidden files, shown or not; on a
+    /// remote machine those of the listing, as asking again would take the network.
+    private static func names(in panel: PanelController) -> [String] {
+        let listed = panel.allItems.map(\.name)
+        guard panel.directory.isFileURL else { return listed }
+        return (try? FileManager.default.contentsOfDirectory(atPath: panel.directory.path)) ?? listed
     }
 
     /// Copies `sources` to what was typed in the ⇧F5 dialog, read in the folder of the tab it was started
-    /// in: a new name for one file, a folder (made if missing) for several. The cursor ends on the copy,
-    /// or on the folder it went to.
+    /// in (see `CopyInPlace.destination`). The cursor ends on the copy, or on the folder it went to.
     func copyInPlace(_ sources: [URL], to input: String, from origin: Origin) {
-        guard !input.isEmpty, let folder = origin.active?.directory else { return }
-        let target = Location.parse(input, relativeTo: folder)
+        guard !input.isEmpty, let panel = origin.active else { return }
+        let folder = panel.directory
+        let isDirectory = panel.allItems.first { $0.url == sources.first }?.isDirectory ?? false
+        let (target, intoFolder) = CopyInPlace.destination(for: input, sources: sources, isDirectory: isDirectory,
+                                                           in: folder, siblings: Self.names(in: panel))
         transfer(.copy, sources, to: target, from: origin,
-                 focus: CopyInPlace.entry(of: folder, holding: target).map { ($0, folder) })
+                 focus: CopyInPlace.entry(of: folder, holding: target).map { ($0, folder) }, intoFolder: intoFolder)
     }
 }

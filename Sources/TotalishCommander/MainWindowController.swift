@@ -310,15 +310,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// Copies or moves `sources` to `destination` in the transfer queue, after asking about the files that
     /// exist there. `origin` is the tabs it was started in: they may be others by the time the plan is made.
     /// `focus` puts the cursor of the tab it was started in on that name afterwards, see `enqueue`.
+    /// With `intoFolder`, `destination` is a folder also when it is missing, and is made then.
     func transfer(_ kind: TransferKind, _ sources: [URL], to destination: URL, from origin: Origin,
-                  focus: (name: String, folder: URL)? = nil) {
+                  focus: (name: String, folder: URL)? = nil, intoFolder: Bool = false) {
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
         Task {
             // Planning may need the network (does the target exist? what would be overwritten?).
             let checking = beginActivity("Checking \(destination.displayPath) …")
             let prepared = await Task.detached {
                 Result { () throws -> ([(source: URL, target: URL)], [Conflict]) in
-                    let plan = try Transfers.plan(sources: sources, destination: destination)
+                    let plan = intoFolder ? try Transfers.plan(sources: sources, into: destination)
+                        : try Transfers.plan(sources: sources, destination: destination)
                     return (plan, try Transfers.conflicts(in: plan))
                 }
             }.value
