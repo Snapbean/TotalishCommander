@@ -23,6 +23,7 @@ public struct CommandHistory: Sendable, Equatable {
     private static let header = [
         "# Commands run from the command bar of TotalishCommander, oldest first.",
         "# One command per line; ↑ in the command bar starts at the last one. Edit or delete lines freely.",
+        "# Lines starting with # are not commands; other than these three they are dropped when the file is next saved.",
     ]
 
     /// Adds `command` as the newest one, without the whitespace around it. Not kept: the command that was

@@ -158,7 +158,88 @@ import Testing
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:))) // running a recalled line makes it the newest
         try await wait("the command has finished") { bar.running.isEmpty }
         #expect(bar.stringValue.isEmpty)
-        #expect(controller.loadCommandHistory().commands == ["true", "touch made.txt", "echo by hand > /dev/null"])
+        #expect(controller.loadCommandHistory()?.commands == ["true", "touch made.txt", "echo by hand > /dev/null"])
+    }
+
+    /// The command bar with the keyboard, its field editor, and a history of `commands` in the scratch file.
+    private func commandBarEditor(history commands: [String]) throws -> NSTextView {
+        try (commands.joined(separator: "\n") + "\n").write(to: controller.commandHistoryFile, atomically: true, encoding: .utf8)
+        #expect(controller.window?.makeFirstResponder(controller.commandBar) == true)
+        return try #require(controller.commandBar.currentEditor() as? NSTextView)
+    }
+
+    /// Esc and leaving the field end the walk: what is typed afterwards is a new line, and ↑ reads the file again.
+    @Test func leavingTheCommandBarEndsTheWalkThroughTheHistory() throws {
+        let bar = controller.commandBar
+        let up = #selector(NSResponder.moveUp(_:)), down = #selector(NSResponder.moveDown(_:))
+        var editor = try commandBarEditor(history: ["make", "ls"])
+        func type(_ line: String) {
+            editor.insertText(line, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        }
+
+        for leave in ["Esc", "a click in the panel"] {
+            type("")
+            editor.doCommand(by: up)
+            editor.doCommand(by: up)
+            #expect(editor.string == "make", "\(leave)")
+            if leave == "Esc" {
+                editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            } else {
+                _ = controller.window?.makeFirstResponder(controller.active.table)
+            }
+            #expect(controller.window?.firstResponder === controller.active.table, "\(leave)")
+            #expect(bar.stringValue == "make", "\(leave)") // the line stays for the next ⇧F9
+
+            editor = try commandBarEditor(history: ["make", "ls", "git status"])
+            type("git pull")
+            editor.doCommand(by: down)
+            #expect(editor.string == "git pull", "\(leave)") // not the old walk's next line
+            editor.doCommand(by: up)
+            #expect(editor.string == "git status", "\(leave)") // the file as it is now
+            editor.doCommand(by: down)
+            #expect(editor.string == "git pull", "\(leave)")
+            try "make\nls\n".write(to: controller.commandHistoryFile, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// A recalled line replaces the typed one as an edit of its own, so ⌘Z takes it back.
+    @Test func undoAfterRecallingACommandBringsBackTheLineBefore() throws {
+        let editor = try commandBarEditor(history: ["ls"])
+        let undo = try #require(editor.undoManager)
+        editor.insertText("abcdefgh", replacementRange: NSRange(location: 0, length: 0))
+        editor.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        #expect(editor.string == "ls")
+
+        undo.undo()
+        #expect(editor.string == "abcdefgh" || editor.string == "") // one or both edits, by how the run loop grouped them
+        while undo.canUndo { undo.undo() }
+        #expect(editor.string == "")
+        while undo.canRedo { undo.redo() }
+        #expect(editor.string == "ls")
+
+        // ↓ back to an empty line empties the field.
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        let again = try commandBarEditor(history: ["ls"])
+        again.insertText("", replacementRange: NSRange(location: 0, length: (again.string as NSString).length))
+        again.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        again.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        #expect(again.string == "" && controller.commandBar.stringValue == "")
+    }
+
+    /// A history file that cannot be read (here: saved as UTF-16) is left as it is, not replaced by the next command.
+    @Test func anUnreadableCommandHistoryIsNotOverwritten() async throws {
+        let utf16 = try #require("make\nls\n".data(using: .utf16))
+        try utf16.write(to: controller.commandHistoryFile)
+        #expect(controller.loadCommandHistory() == nil)
+
+        controller.runCommand("true")
+        try await wait("the command has finished") { controller.commandBar.running.isEmpty }
+
+        #expect(try Data(contentsOf: controller.commandHistoryFile) == utf16)
+        #expect(controller.window?.makeFirstResponder(controller.commandBar) == true)
+        let editor = try #require(controller.commandBar.currentEditor() as? NSTextView)
+        editor.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        #expect(editor.string == "") // nothing to recall
     }
 
     // MARK: - Favorites

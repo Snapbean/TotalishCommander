@@ -39,6 +39,7 @@ final class CommandBar: NSTextField, NSTextFieldDelegate {
         case #selector(NSResponder.moveDown(_:)):
             show(recall?.newer(), in: textView)
         case #selector(NSResponder.cancelOperation(_:)):
+            recall = nil
             onCommit?(nil)
         default:
             return false
@@ -46,12 +47,16 @@ final class CommandBar: NSTextField, NSTextFieldDelegate {
         return true
     }
 
+    /// Leaving the field in any way ends the walk: the next ↑ starts from the line as it is then.
+    func controlTextDidEndEditing(_ obj: Notification) {
+        recall = nil
+    }
+
     /// Puts a recalled line into the field, the insertion point at its end. Nil (nothing older or newer) changes nothing.
+    /// The line replaces the old one like typed text, so ⌘Z takes it back.
     private func show(_ line: String?, in textView: NSTextView) {
         guard let line else { return }
-        stringValue = line
-        textView.string = line
-        textView.setSelectedRange(NSRange(location: (line as NSString).length, length: 0))
+        textView.insertText(line, replacementRange: NSRange(location: 0, length: (textView.string as NSString).length))
     }
 }
 
@@ -114,9 +119,10 @@ extension MainWindowController {
     func runCommand(_ command: String?) {
         window?.makeFirstResponder(active.table)
         guard let command, !command.isEmpty else { return }
-        var history = loadCommandHistory()
-        history.add(command)
-        save(history)
+        if var history = loadCommandHistory() {
+            history.add(command)
+            save(history)
+        }
         let directory = active.directory.diskFolder // inside an archive: the folder the archive is in
         let activity = beginActivity("Running \(command) in \(directory.displayPath) … (⌘. cancels)")
         let progress = TransferProgress()
@@ -137,8 +143,10 @@ extension MainWindowController {
     }
 
     /// The file may be edited by hand, so it is re-read before every use and written back after every change.
-    func loadCommandHistory() -> CommandHistory {
-        CommandHistory(text: (try? String(contentsOf: commandHistoryFile, encoding: .utf8)) ?? "")
+    /// Nil when the file is there but cannot be read (no permission, not UTF-8): it must not be overwritten then.
+    func loadCommandHistory() -> CommandHistory? {
+        guard FileManager.default.fileExists(atPath: commandHistoryFile.path) else { return CommandHistory() }
+        return (try? String(contentsOf: commandHistoryFile, encoding: .utf8)).map(CommandHistory.init(text:))
     }
 
     private func save(_ history: CommandHistory) {
@@ -152,7 +160,7 @@ extension MainWindowController {
     }
 
     @objc func editCommandHistory(_ sender: Any?) {
-        save(loadCommandHistory()) // make sure the file exists before opening it
+        if let history = loadCommandHistory() { save(history) } // make sure the file exists before opening it
         openInEditor(commandHistoryFile)
     }
 
