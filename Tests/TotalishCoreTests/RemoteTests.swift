@@ -184,6 +184,28 @@ func remoteRoundTrip() throws {
     #expect(s.read("moved/sub/b.txt") == "B")
     #expect(try SFTP.item(at: remoteRoot.child("x/y/up")) == nil)
 
+    // ⇧F5 on a remote panel: a copy under a new name next to the file, then both into a folder made for
+    // them below the panel's folder. Same machine, so relayed through this Mac like the copy above.
+    let panelFolder = remoteRoot.child("x/up")
+    let inPlace = Location.parse("a (2).txt", relativeTo: panelFolder)
+    #expect(inPlace == panelFolder.child("a (2).txt"))
+    #expect(CopyInPlace.entry(of: panelFolder, holding: inPlace) == "a (2).txt")
+    let inPlacePlan = try Transfers.plan(sources: [panelFolder.child("a.txt")], destination: inPlace)
+    #expect(try Transfers.conflicts(in: inPlacePlan).isEmpty)
+    let inPlaceProgress = TransferProgress()
+    errors = Transfers.transfer(.copy, plan: inPlacePlan, policy: .skip, choices: [:], progress: inPlaceProgress)
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(inPlaceProgress.snapshot.totalBytes == 2 && inPlaceProgress.snapshot.doneBytes == 2) // 1 byte, relayed twice
+    #expect(try SFTP.item(at: inPlace)?.size == 1 && SFTP.item(at: panelFolder.child("a.txt"))?.size == 1)
+    // The name is taken now: asked about, as in F5.
+    #expect(try Transfers.conflicts(in: inPlacePlan).map(\.target) == [inPlace])
+    let subfolder = Location.parse("backup/2026/", relativeTo: panelFolder)
+    #expect(CopyInPlace.entry(of: panelFolder, holding: subfolder) == "backup")
+    errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [panelFolder.child("a.txt"), inPlace], destination: subfolder),
+                                policy: .skip, choices: [:])
+    #expect(errors.isEmpty, "\(errors)")
+    #expect(try SFTP.list(panelFolder.child("backup/2026"), showHidden: true).map(\.name).sorted() == ["..", "a (2).txt", "a.txt"])
+
     // F5 from a remote panel to a local one: the dialog pre-fills the local panel's path and resolves
     // it against that panel. (Resolving it against the remote panel turned "/Users/…" into a remote path.)
     let localPanel = try s.dir("target-panel")

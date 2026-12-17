@@ -197,9 +197,9 @@ import Testing
         try zip.run()
         zip.waitUntilExit()
         let panel = controller.left
-        let readOnly = ["New Folder…", "Move to Trash…", "Rename…", "Multi-Rename…"]
+        let readOnly = ["New Folder…", "Move to Trash…", "Rename…", "Multi-Rename…", "Copy in Same Folder…"]
 
-        // In a folder, with the cursor on a file and files marked, the four can run …
+        // In a folder, with the cursor on a file and files marked, they can run …
         panel.reload()
         panel.markAll()
         panel.table.moveCursor(to: 1)

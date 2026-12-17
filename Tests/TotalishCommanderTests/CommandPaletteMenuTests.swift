@@ -43,7 +43,8 @@ struct CommandPaletteMenuTests {
     @Test func showsTheShortcutsOfAllFeatures() {
         let shortcuts = Dictionary(commands.map { ($0.title, $0.shortcut) }, uniquingKeysWith: { first, _ in first })
         let expected = [
-            "Quick Look": "F3", "Edit": "F4", "Copy…": "F5", "Pack…": "⌥F5", "Move…": "F6", "Rename…": "⇧F6",
+            "Quick Look": "F3", "Edit": "F4", "Copy…": "F5", "Copy in Same Folder…": "⇧F5", "Pack…": "⌥F5",
+            "Move…": "F6", "Rename…": "⇧F6",
             "Multi-Rename…": "⌃M", "New Folder…": "F7", "Move to Trash…": "F8", "Pause Transfer": "⌘P",
             "Cancel Transfer": "⌘.", "Undo Multi-Rename": "⌘Z", "Select All": "⌘A", "Deselect All": "⌘⇧A",
             "Select by Pattern…": "⌘S", "Deselect by Pattern…": "⌘⇧D", "Invert Selection": "⌘I", "Quick Filter": "⌘F",

@@ -309,7 +309,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
 
     /// Copies or moves `sources` to `destination` in the transfer queue, after asking about the files that
     /// exist there. `origin` is the tabs it was started in: they may be others by the time the plan is made.
-    func transfer(_ kind: TransferKind, _ sources: [URL], to destination: URL, from origin: Origin) {
+    /// `focus` puts the cursor of the tab it was started in on that name afterwards, see `enqueue`.
+    func transfer(_ kind: TransferKind, _ sources: [URL], to destination: URL, from origin: Origin,
+                  focus: (name: String, folder: URL)? = nil) {
         let what = sources.count == 1 ? "\"\(sources[0].lastPathComponent)\"" : "\(sources.count) items"
         Task {
             // Planning may need the network (does the target exist? what would be overwritten?).
@@ -327,7 +329,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             }
             guard let choices = Transfers.resolve(conflicts, ask: Dialogs.askConflict) else { return }
             enqueue(kind, plan: plan, choices: choices,
-                    title: "\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …", from: origin)
+                    title: "\(kind == .copy ? "Copying" : "Moving") \(what) to \(destination.displayPath) …", from: origin,
+                    focus: focus)
         }
     }
 
@@ -335,16 +338,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
     /// and has its own progress row with Pause and Cancel. Existing files are handled per `choices`
     /// (by target, see `Transfers.conflicts` and `Transfers.resolve`); any that only turn up while the
     /// job waits or runs are skipped and reported. `origin` is the tabs it was started in, when those
-    /// may no longer be the shown ones.
+    /// may no longer be the shown ones. `focus` puts the cursor of the active one on that name afterwards,
+    /// if it still shows that folder: in another one, an entry of the same name is not what was copied.
     func enqueue(_ kind: TransferKind, plan: Transfers.Plan, choices: [URL: ConflictChoice] = [:], title: String,
-                 from origin: Origin? = nil) {
-        enqueue(title: title, from: origin) { progress in
+                 from origin: Origin? = nil, focus: (name: String, folder: URL)? = nil) {
+        enqueue(title: title, from: origin, focus: focus) { progress in
             Transfers.transfer(kind, plan: plan, policy: .skip, choices: choices, progress: progress)
         }
     }
 
     /// Runs `work` as a job in the transfer queue, see above; it must follow the progress it is given.
-    func enqueue(title: String, from origin: Origin? = nil,
+    func enqueue(title: String, from origin: Origin? = nil, focus: (name: String, folder: URL)? = nil,
                  work: @escaping @Sendable (TransferProgress) -> [TransferError]) {
         let activity = beginActivity(title)
         let origin = origin ?? self.origin
@@ -353,7 +357,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, PanelCon
             guard let self, let queued else { return }
             endActivity(activity)
             progressList.finish(queued)
-            if queued.started { finish(errors, from: origin) } // cancelled before it ran: nothing changed
+            let name = focus.flatMap { origin.active?.directory == $0.folder ? $0.name : nil }
+            if queued.started { finish(errors, focus: name, from: origin) } // cancelled before it ran: nothing changed
         })
         queued = job
         progressList.add(title: title, job: job, queue: transfers)
@@ -812,6 +817,8 @@ extension MainWindowController: NSMenuItemValidation {
             return canToggleQuickLook
         case #selector(copyFiles(_:)):
             return applies(.copy) && active.hasSelectedSources
+        case #selector(copyInPlace(_:)):
+            return applies(.copyInPlace) && active.hasSelectedSources
         case #selector(moveFiles(_:)):
             return applies(.move) && active.hasSelectedSources
         case #selector(deleteFiles(_:)):
