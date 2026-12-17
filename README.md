@@ -38,6 +38,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | typing letters | Jump to file by name |
 | F3 | Quick Look the file under the cursor (follows the cursor; F3/Esc closes). Inside an archive the preview does not follow by itself: F3 shows the file the cursor is on, Esc closes |
 | F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
+| ⇧F4 | New file: asks for a name, creates the file empty and opens it like F4; a file that exists is opened as it is (`a/b.txt` creates the folder too) |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per tab |
 | F5 | Copy marked files (or file under cursor) to the other panel |
 | ⌥F5 | Pack marked files (or file under cursor) into a new zip archive in the other panel |
@@ -67,6 +68,15 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | ⌃Tab / ⌃⇧Tab | Next / previous tab |
 | ⌘L | Lock / unlock the tab: a locked tab keeps its folder, going elsewhere opens a new tab |
 | ⌘K | Command palette: every menu action with its shortcut; type to filter, Return runs it for the active panel |
+
+⇧F4 (Files → New File…) asks for a file name and offers the name of the file under the cursor (nothing on
+a folder or on `..`). A name that is free becomes an empty file; a file that exists is never overwritten or
+emptied. Either way the file is then opened as F4 opens it, in the default text editor, and the cursor
+lands on it. Like F7 the name may be a path: `notes/todo.txt` creates the folder `notes` if it is missing
+and leaves the cursor on it, and an absolute path or `host:/path` creates the file there. A name that
+belongs to a folder, or ends in `/`, is refused with a message. A new file that the panel does not show
+(a hidden one with hidden files off, or one the quick filter leaves out) is created and opened all the same.
+⇧F4 has no button on the function-key bar: it is the key, the menu item or the command palette.
 
 Copy/move dialogs accept a target folder or a new name. Existing folders are merged; for each existing
 file you choose Overwrite, Overwrite if Newer (only when the source was modified later), Skip,
@@ -145,7 +155,7 @@ are not UTF-8 (old zips with umlauts), two names marked together that differ onl
 case, hard links whose target is missing from the archive, and encrypted files.
 
 Archives are read-only: nothing is added to, changed in or deleted from an existing archive. Inside one,
-F4, F6, ⇧F6, ⌃M, F7 and F8 are switched off, and so are F5 / F6 when the other panel shows the
+F4, ⇧F4, F6, ⇧F6, ⌃M, F7 and F8 are switched off, and so are F5 / F6 when the other panel shows the
 inside of an archive; ⌘⌫ and the buttons of the function-key bar say why instead of acting. Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
 is inside an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
 this Mac only: Return on an archive on a remote machine asks you to copy it here first.
@@ -213,7 +223,7 @@ is. `..` or Backspace leads back to the folder that was searched. ⌘R, and ever
 that was deleted, moved or renamed is no longer listed, and nothing new is added, as the search is not run
 again. On a remote machine, files in a folder whose path is too long for `sftp` (about 2000 bytes) are left
 out. Copying or moving several files with the same name from different folders puts them into one target
-folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M and
+folder, where they meet the usual questions about existing files. The list is not a folder: ⇧F4, F7, ⌃M and
 ⌥F5 are switched off, and so are F5 / F6 from the other panel, which have no target there, and ⇧F2 and ⌃S;
 F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the
 results open in a new tab beside it (a moment later when the tab shows a remote folder or an archive,
@@ -355,6 +365,8 @@ and Windows (OpenSSH Server).
   Needs a POSIX-like shell and `du` there; on a machine without them (Windows) you get a message instead of a size.
 - F4 edits a local copy; each save is uploaded within a second or so while the app runs. If the file
   changed on the server since you opened it, you're asked before it is overwritten.
+- ⇧F4 creates the empty file over SFTP and then edits it the same way. It is sent under a temporary
+  name and renamed without replacing anything, so a file that appears there meanwhile is kept and opened.
 - Find files (⌥F7) runs `find` and `grep` on the machine over `ssh`; feeding the results to a panel lists
   them with one SFTP round trip. Needs `sh` there, so not Windows.
 - Remote tabs aren't restored at launch.

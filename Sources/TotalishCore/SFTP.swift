@@ -331,7 +331,11 @@ public enum SFTP {
     /// Servers with OpenSSH's posix-rename replace an existing `target` silently. `replacing: false` asks for
     /// the plain SFTP rename ("rename -l"), which fails instead.
     public static func rename(_ source: URL, to target: URL, replacing: Bool = true) throws {
-        try run(source.host!, ["rename \(replacing ? "" : "-l ")\(quote(source.remotePath)) \(quote(target.remotePath))"])
+        try run(source.host!, [renameCommand(source, to: target, replacing: replacing)])
+    }
+
+    private static func renameCommand(_ source: URL, to target: URL, replacing: Bool) throws -> String {
+        "rename \(replacing ? "" : "-l ")\(try quote(source.remotePath)) \(try quote(target.remotePath))"
     }
 
     /// Creates `url` and any missing parents.
@@ -344,6 +348,47 @@ public enum SFTP {
         }
         commands.append("cd \(try quote(url.remotePath))") // fails if the folder still isn't there
         try run(url.host!, commands)
+    }
+
+    /// Creates an empty file at `url`, and any missing parents, unless something is there already: an
+    /// existing file stays as it is. Returns whether the file was created. The empty file is sent under
+    /// another name and renamed without replacing, so a file that turns up meanwhile is not overwritten.
+    public static func makeFile(_ url: URL) throws -> Bool {
+        try makeFile(url, beforeSending: {})
+    }
+
+    /// `beforeSending` is for tests: it runs after the look at `url`, before the file is sent.
+    static func makeFile(_ url: URL, beforeSending: () throws -> Void) throws -> Bool {
+        if let existing = try item(at: url) {
+            if existing.isDirectory { throw SFTPError(message: "\(url.displayPath) is a folder.") }
+            return false
+        }
+        let parent = url.parentDirectory ?? url
+        try makeDirectory(parent)
+        let empty = FileManager.default.temporaryDirectory.appendingPathComponent("tc-new-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: empty.path, contents: nil) else {
+            throw SFTPError(message: "Cannot write to \(empty.deletingLastPathComponent().path).")
+        }
+        defer { try? FileManager.default.removeItem(at: empty) }
+        let sent = parent.child(".tc-new-\(UUID().uuidString)")
+        try beforeSending()
+        do {
+            // The file gets the permissions of a new file on this Mac (`put` sends them, less what the
+            // umask of the machine takes away).
+            try run(url.host!, ["put \(quote(empty.path)) \(quote(sent.remotePath))",
+                                renameCommand(sent, to: url, replacing: false)])
+        } catch {
+            do {
+                try run(url.host!, ["rm \(quote(sent.remotePath))"])
+            } catch let cleanup as SFTPError where cleanup.isConnectionFailure {
+                // The machine is gone, so the file under the other name may still be there: say where.
+                throw SFTPError(message: "\(error.localizedDescription)\n\n"
+                                    + "An empty file may be left there as \(sent.displayPath).", isConnectionFailure: true)
+            } catch {} // not there: it was never sent, or it has been renamed after all
+            if let existing = try? item(at: url), !existing.isDirectory { return false } // it turned up meanwhile
+            throw error
+        }
+        return true
     }
 
     /// Deletes permanently (SFTP has no Trash). Folders are emptied recursively first.

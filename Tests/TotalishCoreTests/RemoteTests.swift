@@ -364,6 +364,42 @@ func remoteEditUploadsSavesAndDetectsConflicts() throws {
     #expect(s.read("check.txt") == "v5 local")
 }
 
+/// ⇧F4 on a remote panel: the file is created empty, an existing one is kept, and the new one is edited
+/// like any other. Opt-in like `remoteRoundTrip` (same environment variables).
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"] != nil))
+func remoteNewFileIsCreatedEmptyAndEdited() throws {
+    let host = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"]!
+    let base = ProcessInfo.processInfo.environment["TC_REMOTE_TEST_DIR"] ?? "/tmp"
+    let s = try Sandbox()
+    let remoteRoot = URL.remote(host: host, path: "\(base)/tc-new-\(UUID().uuidString)")
+    try SFTP.makeDirectory(remoteRoot)
+    defer { try? SFTP.remove(remoteRoot, isDirectory: true) }
+
+    // Created empty, with the folders on the way, and nothing else left behind.
+    let file = remoteRoot.child("sub dir").child("new 'file' & co.txt")
+    #expect(try Transfers.makeFile(file))
+    let created = try #require(try SFTP.item(at: file))
+    #expect(created.size == 0 && !created.isDirectory)
+    #expect(try SFTP.list(remoteRoot.child("sub dir"), showHidden: true).map(\.name) == ["..", "new 'file' & co.txt"])
+
+    // An existing file is kept as it is; a folder is no file.
+    try s.file("seed/notes.txt", "written before")
+    try SFTP.upload(file: s.root.appendingPathComponent("seed/notes.txt"), to: remoteRoot.child("notes.txt"))
+    #expect(try !Transfers.makeFile(remoteRoot.child("notes.txt")))
+    try SFTP.download(remoteRoot.child("notes.txt"), to: s.root.appendingPathComponent("check.txt"))
+    #expect(s.read("check.txt") == "written before")
+    #expect(throws: SFTPError.self) { try Transfers.makeFile(remoteRoot.child("sub dir")) }
+
+    // The new file is edited through a local copy like any other: a save is uploaded.
+    let edit = try RemoteEdit(remote: file, folder: s.root.appendingPathComponent("edit"))
+    #expect(s.read("edit/new 'file' & co.txt") == "")
+    Thread.sleep(forTimeInterval: 1.1) // make sure the modification date moves
+    try s.file("edit/new 'file' & co.txt", "first words")
+    #expect(try edit.sync() == .uploaded)
+    try SFTP.download(file, to: s.root.appendingPathComponent("arrived.txt"))
+    #expect(s.read("arrived.txt") == "first words")
+}
+
 /// Marking and filtering by pattern on a real remote listing. Opt-in like `remoteRoundTrip` (same environment variables).
 @Test(.enabled(if: ProcessInfo.processInfo.environment["TC_REMOTE_TEST_HOST"] != nil))
 func remoteListingMatchesPatterns() throws {

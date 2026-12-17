@@ -571,6 +571,27 @@ public enum Transfers {
         else { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
     }
 
+    /// ⇧F4: creates an empty file at `url`, and any missing folders on the way like `makeDirectory`,
+    /// unless something is there already. An existing file is left as it is, never emptied; a folder
+    /// of that name is an error. Returns whether the file was created.
+    public static func makeFile(_ url: URL) throws -> Bool {
+        if url.isRemote { return try SFTP.makeFile(url) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Created only if the name is free, in one step: a file that turns up meanwhile is not emptied.
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o666)
+        if descriptor >= 0 {
+            close(descriptor)
+            return true
+        }
+        let code = errno
+        guard code == EEXIST else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code),
+                          userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))])
+        }
+        if FileOperations.isDirectory(url) { throw SFTPError(message: "\(url.displayPath) is a folder.") }
+        return false
+    }
+
     /// F8: local items go to the Trash, remote ones are deleted permanently.
     /// A symlink is removed as the link it is, whatever it points at: what a remote entry is comes from
     /// its listing, never from following it.

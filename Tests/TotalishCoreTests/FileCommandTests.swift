@@ -30,14 +30,14 @@ struct FileCommandTests {
     }
 
     @Test func nothingIsPutIntoAnArchive() {
-        #expect(applying(in: folder, other: archive) == [.delete, .edit, .rename, .multiRename, .newFolder])
+        #expect(applying(in: folder, other: archive) == [.delete, .edit, .rename, .multiRename, .newFolder, .newFile])
     }
 
     @Test func searchResultsAreFilesButNoFolder() {
         // The files are the real ones: they can be copied, moved, deleted, edited and renamed where they are.
         #expect(applying(in: results, other: other) == [.copy, .move, .delete, .edit, .rename])
         // Nothing is copied or moved to a list of results.
-        #expect(applying(in: folder, other: results) == [.delete, .edit, .rename, .multiRename, .newFolder])
+        #expect(applying(in: folder, other: results) == [.delete, .edit, .rename, .multiRename, .newFolder, .newFile])
         #expect(applying(in: archive, other: results) == [])
     }
 
