@@ -432,6 +432,25 @@ private func wasPwned(_ root: URL) -> Bool {
         #expect(items[2].size == 3 && items[2].url == found[1] && items[2].shownIn == "sub dir/")
         #expect(try FileSearch.list([], in: root).map(\.name) == [".."])
     }
+
+    /// sftp cuts a batch line off at 2047 bytes and reads on in the rest as a command of its own, and
+    /// "!" runs one on this Mac. A folder so deep that its name continues right there is not asked about.
+    @Test func aFolderWithAnOverlongPathRunsNothingOnThisMac() throws {
+        let s = try Sandbox()
+        let root = remote(s.root)
+        try s.file("sub/b.txt", "12345")
+        let marker = s.root.appendingPathComponent("PWNED").path
+        let hostile = URL.remote(host: SFTP.loopbackHost, path: hostilePath(below: s.root.path, command: "touch \(marker)",
+                                                                            at: 2047 - #"-ls -lan ""#.utf8.count))
+        let items = try FileSearch.list([hostile.child("report.pdf"), root.child("sub/b.txt")], in: root)
+        #expect(!s.exists("PWNED"))
+        #expect(items.map(\.title) == ["..", "sub/b.txt"]) // the others are still listed
+    }
+}
+
+/// A path below `folder` that has "!`command` #" after exactly `offset` bytes.
+func hostilePath(below folder: String, command: String, at offset: Int) -> String {
+    folder + "/" + String(repeating: "a", count: offset - folder.utf8.count - 1) + "!\(command) #"
 }
 
 /// Name and content search on a real machine. Opt-in like `remoteRoundTrip` (same environment variables).

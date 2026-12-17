@@ -12,23 +12,32 @@ public struct SFTPError: LocalizedError, Sendable {
 /// Connections to a host are shared (ControlMaster), making each command a quick round trip.
 /// All calls block: run them off the main thread.
 public enum SFTP {
-    /// Unix socket paths must stay under 104 bytes, hence a short private folder in /tmp.
-    static let controlDirectory: String = {
-        let dir = "/tmp/tc-\(getuid())"
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
-        return dir
-    }()
+    /// The folder for the sockets of shared connections, made if it is missing; nil when it is not private.
+    /// Unix socket paths must stay under 104 bytes, hence a short folder in /tmp. Anyone on this Mac can
+    /// make it there first, and ssh trusts whatever socket it finds, without looking at a host key: so only
+    /// a real folder that belongs to `owner` and is closed to everyone else will do. Once it is there, /tmp
+    /// lets nobody else move or delete it. Looked at for every connection, as macOS may clean up /tmp.
+    static func controlDirectory(at path: String = "/tmp/tc-\(getuid())", owner: uid_t = getuid()) -> String? {
+        mkdir(path, 0o700) // fails when something is there already: what that is shows next
+        var st = stat()
+        guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == owner, st.st_mode & 0o077 == 0 else {
+            return nil
+        }
+        return path
+    }
 
-    static var sshOptions: [String] {
-        [
+    static var sshOptions: [String] { sshOptions(sharingIn: controlDirectory()) }
+
+    /// Without a folder for the sockets, every command makes a connection of its own: slower, but safe.
+    static func sshOptions(sharingIn controlDirectory: String?) -> [String] {
+        let sharing = controlDirectory.map {
+            ["-o", "ControlMaster=auto", "-o", "ControlPath=\($0)/%C", "-o", "ControlPersist=300"]
+        } ?? ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
+        return [
             "-o", "BatchMode=yes",            // never prompt: there is no terminal to answer
             "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=15",
-            "-o", "ControlMaster=auto",
-            "-o", "ControlPath=\(controlDirectory)/%C",
-            "-o", "ControlPersist=300",
-        ]
+        ] + sharing
     }
 
     /// Test seam, zero unless tests raise it (the app never does): while it is above zero, `loopbackHost`
@@ -43,7 +52,20 @@ public enum SFTP {
         return sshOptions + ["--", host] // "--": a host is never read as an option
     }
 
-    /// Runs sftp batch commands against `host` and returns stdout.
+    /// sftp reads a batch into a buffer of 2048 bytes, line break and end included. It cuts a longer line
+    /// and runs the rest as a command of its own ("!…" runs on this Mac).
+    private static let longestCommand = 2046
+
+    /// Whether sftp reads `command` in one piece.
+    static func fits(_ command: String) -> Bool { command.utf8.count <= longestCommand }
+
+    private static func checkLength(_ commands: [String]) throws {
+        guard let long = commands.first(where: { !fits($0) }) else { return }
+        let path = long.drop { $0 != "\"" }.dropFirst().prefix(100)
+        throw SFTPError(message: "The path \"\(path)…\" is too long to be sent over SFTP.")
+    }
+
+    /// Runs sftp batch commands against `host` and returns stdout. None is run when one of them is too long.
     /// `onCommand` is called as each command starts (sftp echoes "sftp> <command>" in batch mode).
     @discardableResult
     /// Cancelling or pausing `progress` terminates the sftp process, which stops the batch and leaves
@@ -51,6 +73,7 @@ public enum SFTP {
     /// upload as done and goes on with the next command.)
     static func run(_ host: String, _ commands: [String], progress: TransferProgress? = nil,
                     onCommand: ((Int) -> Void)? = nil) throws -> String {
+        try checkLength(commands)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
         process.arguments = ["-q", "-b", "-"] + connection(to: host)
@@ -194,6 +217,7 @@ public enum SFTP {
 
     public static func isDirectory(_ url: URL) throws -> Bool {
         let command = "cd \(try quote(url.remotePath))"
+        try checkLength([command]) // not an answer of the server
         do {
             try run(url.host!, [command])
             return true
