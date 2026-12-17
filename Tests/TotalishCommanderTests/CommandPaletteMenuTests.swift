@@ -45,7 +45,8 @@ struct CommandPaletteMenuTests {
         let expected = [
             "Quick Look": "F3", "Edit": "F4", "Copy…": "F5", "Pack…": "⌥F5", "Move…": "F6", "Rename…": "⇧F6",
             "Multi-Rename…": "⌃M", "New Folder…": "F7", "Move to Trash…": "F8", "Pause Transfer": "⌘P",
-            "Cancel Transfer": "⌘.", "Undo Multi-Rename": "⌘Z", "Select All": "⌘A", "Deselect All": "⌘⇧A",
+            "Cancel Transfer": "⌘.", "Undo Multi-Rename": "⌘Z", "Copy": "⌘C", "Paste": "⌘V",
+            "Copy Full Path": "⌥⌘C", "Copy Name": "⌥⌘⇧C", "Select All": "⌘A", "Deselect All": "⌘⇧A",
             "Select by Pattern…": "⌘S", "Deselect by Pattern…": "⌘⇧D", "Invert Selection": "⌘I", "Quick Filter": "⌘F",
             "Clear Filter": "", "Sort by Name": "⌘1", "Calculate Folder Sizes": "⌥⇧↩", "Refresh": "⌘R",
             "Show Hidden Files": "⌘⇧.", "Left Panel Location…": "⌥F1", "Right Panel Location…": "⌥F2",
