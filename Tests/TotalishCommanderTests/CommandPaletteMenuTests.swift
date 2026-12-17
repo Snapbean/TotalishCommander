@@ -33,7 +33,7 @@ struct CommandPaletteMenuTests {
     }
 
     @Test func everyKeyEquivalentIsShownInReadableSymbols() {
-        let readable = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "⌃⌥⌘⇧⇥↩.="))
+        let readable = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "⌃⌥⌘⇧⇥↩.=[]"))
         for command in commands {
             #expect(command.shortcut.isEmpty == command.item.keyEquivalent.isEmpty, "\(command.title)")
             #expect(command.shortcut.unicodeScalars.allSatisfy(readable.contains), "\(command.title): \(command.shortcut)")
@@ -49,7 +49,7 @@ struct CommandPaletteMenuTests {
             "Select by Pattern…": "⌘S", "Deselect by Pattern…": "⌘⇧D", "Invert Selection": "⌘I", "Quick Filter": "⌘F",
             "Clear Filter": "", "Sort by Name": "⌘1", "Calculate Folder Sizes": "⌥⇧↩", "Refresh": "⌘R",
             "Show Hidden Files": "⌘⇧.", "Left Panel Location…": "⌥F1", "Right Panel Location…": "⌥F2",
-            "Go to Folder…": "⌘⇧G", "Favorites…": "⌘D", "Home": "⌘⇧H", "Same Folder in Other Panel": "⌘=", "New Tab": "⌘T",
+            "Back": "⌘[", "Forward": "⌘]", "History…": "⌘Y", "Go to Folder…": "⌘⇧G", "Favorites…": "⌘D", "Home": "⌘⇧H", "Same Folder in Other Panel": "⌘=", "New Tab": "⌘T",
             "Close Tab": "⌘W", "Next Tab": "⌃⇥", "Previous Tab": "⌃⇧⇥", "Lock Tab": "⌘L",
             "Open Terminal Here": "F9", "Run Command…": "⇧F9", "Find Files…": "⌥F7", "Feed Results to Panel": "⌘⇧F",
             "Compare Folders": "⇧F2", "Synchronize Folders…": "⌃S",

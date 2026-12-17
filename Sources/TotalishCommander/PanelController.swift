@@ -223,13 +223,19 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// Local folders load synchronously (returns false on failure); remote ones load in the background.
     @discardableResult
     func navigate(to url: URL, focus: String? = nil, keepSizes: Bool = false) -> Bool {
+        navigate(to: url, focus: focus, keepSizes: keepSizes, step: nil)
+    }
+
+    /// `step` is the history entry this leads to, when it is a step back or forward.
+    private func navigate(to url: URL, focus: String?, keepSizes: Bool = false, step: Int?) -> Bool {
         // Search results exist only in the tab they were fed to: anywhere else, the folder that was searched is shown.
-        if url.isSearch, url != found?.location { return navigate(to: url.searchRoot, focus: focus, keepSizes: keepSizes) }
+        if url.isSearch, found[url] == nil { return navigate(to: url.searchRoot, focus: focus, keepSizes: keepSizes) }
         if TabRules.opensNewTab(locked: isLocked, from: directory, to: url) {
             delegate?.panelRequestsNewTab(self, at: url, focus: focus)
             return true
         }
         loadGeneration += 1
+        historyStep = step
         isLoadingRemote = false // any earlier load is superseded; loadRemote sets it again
         // An archive is read in the background too: a big one takes a while. So are search results.
         if url.isRemote || url.isArchive || url.isSearch {
@@ -258,20 +264,22 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         report?(arrived)
     }
 
-    /// The files a search found and the location that stands for them, once they were fed to this tab.
-    private var found: (location: URL, files: [URL])?
+    /// The files of the searches fed to this tab, by the location that stands for them. Kept while the
+    /// tab's history leads there, so that Back shows them again.
+    private var found: [URL: [URL]] = [:]
 
     /// "Feed to panel": lists `files`, found below `root`, in place of a folder. The entries are the files
     /// themselves, so the file commands work on them; a refresh drops the ones that are gone.
     func showResults(_ files: [URL], in root: URL) {
-        found = (.searchResults(in: root), files)
-        navigate(to: found!.location)
+        let location = URL.searchResults(in: root)
+        found[location] = files
+        navigate(to: location)
     }
 
     private func loadRemote(_ target: URL, focus: String?, keepSizes: Bool, generation: Int) {
         status.stringValue = "Loading \(target.displayPath) …"
         isLoadingRemote = true
-        let (hidden, sort, files) = (showHidden, sortOrder, found?.files ?? [])
+        let (hidden, sort, files) = (showHidden, sortOrder, found[target] ?? [])
         Task {
             let result = await Task.detached {
                 Result {
@@ -306,6 +314,16 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private func apply(_ list: [FileItem], at target: URL, focus: String?, keepSizes: Bool = false) {
         loadViewIfNeeded()
         let changed = target != directory
+        if changed || history.entries.isEmpty {
+            // The cursor is still on the folder that is left here.
+            if let step = historyStep, history.entries.indices.contains(step), history.entries[step].location == target {
+                history.move(to: step, leaving: cursorItem?.title)
+            } else {
+                history.visit(target, leaving: cursorItem?.title)
+            }
+            found = found.filter { results in history.entries.contains { $0.location == results.key } }
+        }
+        historyStep = nil
         directory = target
         if changed, !filterField.isHidden { // the filter belongs to the folder it was typed in
             filter = ""
@@ -491,6 +509,23 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         filterField.stringValue = ""
         if filterField.currentEditor() != nil { view.window?.makeFirstResponder(table) }
         showFilterField(false)
+    }
+
+    // MARK: - History (⌘[ / ⌘])
+
+    /// The folders this tab went through. A tab starts its own: a new tab does not take over the one of
+    /// the tab it was opened from, and nothing of it is kept for the next launch.
+    private(set) var history = FolderHistory()
+    /// The history entry the navigation under way leads to, when it is a step back or forward.
+    private var historyStep: Int?
+
+    /// Goes to the history entry at `index`, with the cursor on the entry it was on when that folder was
+    /// left. A locked tab opens it in a new tab and stays where it is, in its history too. A folder on
+    /// this Mac that can no longer be listed gets the usual message and leaves the history.
+    func goToHistory(_ index: Int) {
+        guard history.entries.indices.contains(index), index != history.index else { return }
+        let entry = history.entries[index]
+        if !navigate(to: entry.location, focus: entry.cursor, step: index) { history.remove(at: index) }
     }
 
     private func goUp() {
