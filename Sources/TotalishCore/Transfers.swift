@@ -197,13 +197,18 @@ public enum Transfers {
         if src.isSameMachine(as: target) {
             if isSelf(src, target) {
                 // Pasted into its own folder: as in Finder, a copy gets a free name next to the original.
-                guard kind == .copy else { throw SFTPError(message: "Source and target are the same.") }
-                let folder = target.parentDirectory ?? target
-                let taken = Set(try liveChildren(of: folder).map(\.name))
-                target = folder.child(freeName(for: target.lastPathComponent, isDirectory: source.isDirectory, taken: taken))
+                if kind == .copy {
+                    let folder = target.parentDirectory ?? target
+                    let taken = Set(try liveChildren(of: folder).map(\.name))
+                    target = folder.child(freeName(for: target.lastPathComponent, isDirectory: source.isDirectory, taken: taken))
+                } else if realPath(src) == realPath(target) {
+                    throw SFTPError(message: "Source and target are the same.")
+                }
+                // A move onto another spelling of its own name goes on: the name counts as taken, see below.
             }
             // By byte: "/" and a combining mark after it are one Character, which hasPrefix would not match.
-            if source.isDirectory && realPath(target).utf8.starts(with: (realPath(src) + "/").utf8) {
+            // By the folders themselves too: on a volume that ignores case, "docs/Docs" is inside "Docs".
+            if source.isDirectory, realPath(target).utf8.starts(with: (realPath(src) + "/").utf8) || isInside(target, src) {
                 throw SFTPError(message: "Cannot copy or move a folder into itself.")
             }
         }
@@ -264,6 +269,8 @@ public enum Transfers {
                 let taken = Set(try liveChildren(of: folder).map(\.name))
                 target = folder.child(freeName(for: target.lastPathComponent, isDirectory: source.isDirectory, taken: taken))
             case .overwrite, .overwriteIfNewer:
+                // The file in the way is the source under another spelling of its name: removing it loses it.
+                if isSelf(src, target) { throw SFTPError(message: "Source and target are the same.") }
                 if existing.isDirectory != source.isDirectory {
                     throw SFTPError(message: "\(target.displayPath) exists and is a \(existing.isDirectory ? "folder" : "file").")
                 }
@@ -508,8 +515,52 @@ public enum Transfers {
     }
 
     /// Whether `target` is `source` itself, also when one of them is reached through a symlinked folder.
+    /// On this Mac also when the two only differ in how the name is spelled ("a.txt" and "A.txt" on a
+    /// volume that ignores case): there the "existing target" is the source, and must never be removed
+    /// to make room for its own copy.
     static func isSelf(_ source: URL, _ target: URL) -> Bool {
-        source.isSameMachine(as: target) && realPath(source) == realPath(target)
+        guard source.isSameMachine(as: target) else { return false }
+        if realPath(source) == realPath(target) { return true }
+        // Whether a remote machine ignores case is not known (macOS and Windows do): a path that only
+        // differs in case is taken for the same file there, as `rename` does. On a machine that tells them
+        // apart this keeps both where it could have overwritten, which loses nothing.
+        if source.isRemote { return source.remotePath.lowercased() == target.remotePath.lowercased() }
+        // Where case counts, two such names with one inode are two hard links, not one file.
+        guard source.isFileURL, target.isFileURL,
+              source.lastPathComponent.compare(target.lastPathComponent, options: .caseInsensitive) == .orderedSame,
+              let sourceFolder = source.parentDirectory, let targetFolder = target.parentDirectory,
+              (try? sourceFolder.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+                  .volumeSupportsCaseSensitiveNames == false else { return false }
+        return isSameFile(source, target, following: false) && isSameFile(sourceFolder, targetFolder, following: true)
+    }
+
+    /// Whether two local paths lead to one and the same file or folder (by device and inode); false when
+    /// either is missing. `following` looks at what a link leads to rather than at the link.
+    private static func isSameFile(_ a: URL, _ b: URL, following: Bool) -> Bool {
+        var (first, second) = (stat(), stat())
+        let look = following ? stat : lstat
+        guard look(a.path, &first) == 0, look(b.path, &second) == 0 else { return false }
+        return first.st_dev == second.st_dev && first.st_ino == second.st_ino
+    }
+
+    /// Whether the local `target` lies inside `folder`, however its path is spelled: one of the folders
+    /// on the way to it is `folder`. What doesn't exist yet is passed over.
+    private static func isInside(_ target: URL, _ folder: URL) -> Bool {
+        guard target.isFileURL, folder.isFileURL else { return false }
+        var ancestor = target.parentDirectory
+        while let url = ancestor {
+            if isSameFile(url, folder, following: true) { return true }
+            ancestor = url.parentDirectory
+        }
+        return false
+    }
+
+    /// Where `sources` end up *in* the folder `destination`, which is made when it is missing: the
+    /// answer "backup/" for a single file, which `plan(sources:destination:)` would copy *as* "backup".
+    public static func plan(sources: [URL], into destination: URL) throws -> Plan {
+        if try item(at: destination) == nil { try makeDirectory(destination) }
+        guard try isDirectory(destination) else { throw SFTPError(message: "\(destination.displayPath) is not a folder.") }
+        return try plan(sources: sources, destination: destination)
     }
 
     /// Moves within one machine (and, locally, one volume) are renames: instant, nothing to copy.

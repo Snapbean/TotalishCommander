@@ -306,6 +306,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     private func apply(_ list: [FileItem], at target: URL, focus: String?, keepSizes: Bool = false) {
         loadViewIfNeeded()
         let changed = target != directory
+        // In the same folder, a `focus` that is not listed (a copy that failed) leaves the cursor on its file.
+        let previous = changed ? nil : cursorItem?.title
         directory = target
         if changed, !filterField.isHidden { // the filter belongs to the folder it was typed in
             filter = ""
@@ -328,7 +330,7 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         if changed { marked = [] } else { marked = marked.intersection(list.map(\.url)) }
         header.label.stringValue = directory.displayPath
         table.reloadData()
-        let row = focus.flatMap { name in items.firstIndex { $0.title == name } } ?? 0
+        let row = [focus, previous].lazy.compactMap { name in self.items.firstIndex { $0.title == name } }.first ?? 0
         table.moveCursor(to: row)
         updateStatus()
         if changed { delegate?.panelDidChangeDirectory(self) }
@@ -422,7 +424,9 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     /// Marks on entries the quick filter hides stay.
     func clearVisibleMarks() {
         marked.subtract(items.map(\.url))
+        let row = table.selectedRow
         table.reloadData()
+        if table.selectedRow != row { table.moveCursor(to: row) } // the rows are the same: so is the cursor
         updateStatus()
     }
 

@@ -40,6 +40,7 @@ Needs only the Xcode Command Line Tools (Swift 6.2+), macOS 14+.
 | F4 | Edit the file under the cursor in the default text editor (the app that opens `.txt`); remote files are uploaded back on save |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | Sort by name / extension / size / date (again = reverse); or click a column header. Remembered per tab |
 | F5 | Copy marked files (or file under cursor) to the other panel |
+| ⇧F5 | Copy within the active panel's folder: the file under the cursor under a new name, or the marked files into a typed subfolder |
 | ⌥F5 | Pack marked files (or file under cursor) into a new zip archive in the other panel |
 | F6 | Move to the other panel |
 | ⇧F6 | Rename |
@@ -74,6 +75,25 @@ Rename (keep both: the new file becomes `name (2).txt`) or Cancel, which cancels
 "Apply to all" answers the remaining files the same way. An answer goes for the file you saw: a file
 that only appears at the target afterwards, or that changed after you chose Overwrite, is skipped and
 listed when the transfer ends.
+
+⇧F5 (Files → Copy in Same Folder…) copies without the other panel. With one file or folder, under the
+cursor or marked, the dialog proposes a free name next to it (`name (2).txt`, the next number if that is
+taken) with the part before the extension selected: edit it, Return copies. With several marked files
+the dialog asks for a folder instead, read in the active panel's folder (`backup`, `backup/2026`, or any
+path F5 accepts); it is created if missing. One file goes into a folder too when the answer ends in `/`
+(`backup/`, created if missing); without the slash `backup` is the copy's name. From there on it is F5:
+an existing folder is merged, a name that is taken brings the same questions, and the copy runs in the
+queue with its progress bar, Pause and Cancel. Typing the file's or folder's own name keeps both, under
+the name that was proposed, and so does another spelling of it where the volume ignores case (`A.txt`
+for `a.txt`): a file is never overwritten with itself, by ⇧F5 or by F5. A remote machine does not say
+whether it ignores case, so there a name that differs only in case always keeps both, also on a
+machine where it is another file. The proposed name passes over
+every name in the folder, hidden files included; on a remote machine only over the names the panel
+lists, where a hidden file in the way brings the usual question. Afterwards the cursor is on the new
+copy, or on the folder it went to. It stays where it was when that entry is not listed (the copy failed,
+or the quick filter hides it) or when the tab shows another folder by then; after the answer Rename
+(keep both) it is on the file of the name you typed, not on the copy. A folder marked together with the
+files is not copied into itself: it is reported, the rest is copied.
 
 Copies and moves form a queue: they run one at a time in the order you started them, each with its own
 progress bar, and you keep working meanwhile. A transfer started while another runs is shown as Queued.
@@ -145,7 +165,7 @@ are not UTF-8 (old zips with umlauts), two names marked together that differ onl
 case, hard links whose target is missing from the archive, and encrypted files.
 
 Archives are read-only: nothing is added to, changed in or deleted from an existing archive. Inside one,
-F4, F6, ⇧F6, ⌃M, F7 and F8 are switched off, and so are F5 / F6 when the other panel shows the
+F4, ⇧F5, F6, ⇧F6, ⌃M, F7 and F8 are switched off, and so are F5 / F6 when the other panel shows the
 inside of an archive; ⌘⌫ and the buttons of the function-key bar say why instead of acting. Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
 is inside an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
 this Mac only: Return on an archive on a remote machine asks you to copy it here first.
@@ -213,8 +233,9 @@ is. `..` or Backspace leads back to the folder that was searched. ⌘R, and ever
 that was deleted, moved or renamed is no longer listed, and nothing new is added, as the search is not run
 again. On a remote machine, files in a folder whose path is too long for `sftp` (about 2000 bytes) are left
 out. Copying or moving several files with the same name from different folders puts them into one target
-folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M and
-⌥F5 are switched off, and so are F5 / F6 from the other panel, which have no target there, and ⇧F2 and ⌃S;
+folder, where they meet the usual questions about existing files. The list is not a folder: F7, ⌃M,
+⇧F5 (a copy would not be listed; Backspace leads to the folder, where it works) and ⌥F5 are switched
+off, and so are F5 / F6 from the other panel, which have no target there, and ⇧F2 and ⌃S;
 F9 and the command bar work in the folder that was searched. A locked tab keeps its folder: the
 results open in a new tab beside it (a moment later when the tab shows a remote folder or an archive,
 which is listed first). Results exist only in the tab they were fed to and are not restored
@@ -333,7 +354,8 @@ and Windows (OpenSSH Server).
 
 - Browse, sort, mark as usual; Enter / F3 download a temporary copy to open / preview it.
 - F5 / F6 between any two panels: local ↔ remote and remote ↔ remote (relayed through this Mac).
-  Moving within one machine is a rename.
+  Moving within one machine is a rename. ⇧F5 on a remote panel copies on that machine the same way
+  as F5 between two panels on it: relayed through this Mac, so every byte travels twice.
 - A paused remote transfer keeps the part of the file that already arrived and continues after it
   (`sftp`'s `reput` / `reget`). The same happens when the connection is lost mid-transfer: the progress
   bar shows Interrupted, and Resume carries on once the machine is reachable again. A file whose
