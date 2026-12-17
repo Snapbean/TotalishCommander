@@ -69,10 +69,12 @@ public enum Archive {
         try archiveIndex(of: file).entries
     }
 
-    /// Size and date of an archive file: another stamp, another archive.
+    /// Which file an archive is, its size and its date to the last digit: another stamp, another archive.
+    /// Of the file itself, also when `file` is a link to it.
     private static func stamp(of file: URL) throws -> String {
-        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-        return "\(attributes[.size] ?? 0) \(attributes[.modificationDate] ?? 0)"
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.resolvingSymlinksInPath().path)
+        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(attributes[.systemFileNumber] ?? 0) \(attributes[.size] ?? 0) \(modified)"
     }
 
     private static func archiveIndex(of file: URL) throws -> ArchiveIndex {
@@ -327,7 +329,10 @@ public enum Archive {
     /// changed archive is written into the same folder, so nothing of a change that is cancelled or
     /// fails is left once `remove` has run, and the archive itself is as it was.
     final class Staging {
+        /// The archive as the panel names it, and the file that is: another one when the first is a link.
+        /// It is that file which is read, written next to and replaced; the link stays a link.
         let archive: URL
+        let file: URL
         let folder: URL
         var tree: URL { folder.appendingPathComponent("add") }
         /// Paths of files in the archive that the user chose to overwrite.
@@ -348,10 +353,27 @@ public enum Archive {
         init(for archive: URL) throws {
             try Archive.checkChangeable(archive)
             self.archive = archive
-            stamp = try Archive.stamp(of: archive)
+            file = archive.resolvingSymlinksInPath()
+            // A rename would replace a file that is protected against writing like any other.
+            guard FileManager.default.isWritableFile(atPath: file.path) else {
+                throw SFTPError(message: "\(archive.lastPathComponent) is protected against writing, so it is not changed.")
+            }
+            stamp = try Archive.stamp(of: file)
             entries = try Archive.index(of: archive)
-            folder = archive.deletingLastPathComponent().appendingPathComponent(".tc-archive-\(UUID().uuidString)")
+            folder = file.deletingLastPathComponent().appendingPathComponent(".tc-archive-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        }
+
+        /// Two of `paths` that the folder the files are collected in would take for one (on most Macs
+        /// it ignores case, and é as one character or as two): the second would overwrite the first there.
+        static func collision(in paths: [String]) -> (String, String)? {
+            var seen: [String: String] = [:]
+            for path in paths {
+                let key = path.precomposedStringWithCanonicalMapping.lowercased()
+                if let first = seen[key] { return (first, path) }
+                seen[key] = path
+            }
+            return nil
         }
 
         func remove() {
@@ -360,8 +382,9 @@ public enum Archive {
 
         /// Where in `tree` to put what goes to `target`, a place inside the archive; the folders on the
         /// way are there afterwards. Refused: a path that would not be listed again as it is (".." in it,
-        /// a control character), and one that leads through a file of the archive or, in `tree`, through
-        /// a link, which would lead out of it.
+        /// a control character), one that leads through a file of the archive or, in `tree`, through
+        /// a link, which would lead out of it, and a place that is taken in `tree` already: by another
+        /// file of the same transfer, which would be written over or, if that is a link, through.
         func place(for target: URL) throws -> URL {
             let path = target.archivePath
             let parts = path.split(separator: "/").map(String.init)
@@ -381,7 +404,13 @@ public enum Archive {
                     throw SFTPError(message: "\(inner) is a link, not a folder.")
                 }
             }
-            return folder.appendingPathComponent(parts.last!)
+            let place = folder.appendingPathComponent(parts.last!)
+            // Looked at without following a link.
+            guard (try? FileManager.default.attributesOfItem(atPath: place.path)) == nil else {
+                throw SFTPError(message: "Another \"\(parts.last!)\" is being added to the same folder of the archive, "
+                    + "or one that differs only in upper and lower case.")
+            }
+            return place
         }
     }
 
@@ -390,7 +419,7 @@ public enum Archive {
     /// Links are added as links. Throws, with the archive untouched, when zip fails or is cancelled.
     static func add(_ staging: Staging, progress: TransferProgress) throws {
         let fm = FileManager.default
-        let file = staging.archive, tree = staging.tree, entries = staging.entries
+        let file = staging.file, tree = staging.tree, entries = staging.entries
         var names = Data(), sizes: [String: Int64] = [:]
         for path in try fm.subpathsOfDirectory(atPath: tree.path) {
             // zip reads the names line by line, and such an entry would not be listed anyway.
@@ -413,7 +442,10 @@ public enum Archive {
         var source = file
         if !stale.isEmpty {
             source = staging.folder.appendingPathComponent("pruned.zip")
-            try zip(file, deleting: stale, to: source, in: staging, progress: progress)
+            // Left in, it would be in the archive a second time next to its successor.
+            if let kept = try zip(file, deleting: stale, to: source, in: staging, progress: progress).first {
+                throw SFTPError(message: "zip did not find \(kept.path) in the archive to replace it. Nothing was added.")
+            }
         }
         let list = staging.folder.appendingPathComponent("names")
         let changed = staging.folder.appendingPathComponent("changed.zip")
@@ -439,7 +471,7 @@ public enum Archive {
             progress.finish()
             current = nil
         }
-        try replace(file, with: changed, stamp: staging.stamp)
+        try replace(staging, with: changed)
     }
 
     /// F7 inside a zip archive: adds a folder to it, with the folders on the way (`a/b/c`).
@@ -476,10 +508,14 @@ public enum Archive {
                     doomed.append(entry)
                 }
             }
-            guard !doomed.isEmpty else { return errors }
+            // A folder that is only there through what is in it has no entry of its own to delete.
+            guard doomed.contains(where: { !$0.isImplied }) else { return errors }
             let changed = staging.folder.appendingPathComponent("changed.zip")
-            try zip(file, deleting: doomed, to: changed, in: staging, progress: progress)
-            try replace(file, with: changed, stamp: staging.stamp)
+            for kept in try zip(staging.file, deleting: doomed, to: changed, in: staging, progress: progress) {
+                errors.append(TransferError(source: .archive(file, path: kept.path),
+                                            message: "zip did not find it in the archive, so it was not deleted."))
+            }
+            try replace(staging, with: changed)
             return errors
         }
     }
@@ -498,29 +534,48 @@ public enum Archive {
         }
     }
 
-    /// Writes `file` without `entries` to `target`. A folder the archive does not list itself (only what
-    /// is in it) has no entry to delete: zip says so and goes on.
+    /// Writes `file` without `entries` to `target`. Returns the entries zip did not find, which are
+    /// therefore still there. A folder the archive does not list itself (only what is in it) has no
+    /// entry to delete: that zip does not find it is as it should be.
     private static func zip(_ file: URL, deleting entries: [ArchiveEntry], to target: URL, in staging: Staging,
-                            progress: TransferProgress) throws {
+                            progress: TransferProgress) throws -> [ArchiveEntry] {
         let list = staging.folder.appendingPathComponent("doomed")
         // A folder's name ends with a slash in a zip.
-        try Data(entries.map { $0.member + ($0.isDirectory ? "/\n" : "\n") }.joined().utf8).write(to: list)
-        try run("zip", ["-d", "-nw", "-b", staging.folder.path, file.path, "-@", "--out", target.path], input: list,
-                progress: progress) { _, _ in }
+        let names = entries.map { $0.member + ($0.isDirectory ? "/" : "") }
+        try Data(names.map { $0 + "\n" }.joined().utf8).write(to: list)
+        var missed: Set<String> = []
+        do {
+            try run("zip", ["-d", "-nw", "-b", staging.folder.path, file.path, "-@", "--out", target.path], input: list,
+                    progress: progress) { line, complete in
+                guard complete, let warning = line.firstMatch(of: /zip warning: name not matched: (.*)$/) else { return }
+                missed.insert(String(warning.1))
+            }
+        } catch let error as SFTPError where error.message.contains("Nothing to do!") {
+            throw SFTPError(message: "zip found none of the entries in the archive, so nothing was deleted.")
+        }
+        return Swift.zip(entries, names).filter { !$0.isImplied && missed.contains($1) }.map(\.0)
     }
 
-    /// Puts the complete `changed` archive in the place of `file`, in one step, unless `file` is no
-    /// longer the archive the change was made from.
-    private static func replace(_ file: URL, with changed: URL, stamp: String) throws {
-        let fm = FileManager.default
-        guard try self.stamp(of: file) == stamp else {
+    /// Puts the complete `changed` archive in the place of the one `staging` began with, in one step,
+    /// unless that is no longer the archive it is now. The new file is on disk before it takes the
+    /// place, and has the old one's permissions; nothing else of the old file (owner, access control
+    /// list, extended attributes such as tags, creation date) is carried over.
+    private static func replace(_ staging: Staging, with changed: URL) throws {
+        let fm = FileManager.default, file = staging.file
+        guard try stamp(of: file) == staging.stamp else {
             throw SFTPError(message: "\(file.lastPathComponent) was changed meanwhile, so it is left as it is now.")
         }
         if let permissions = try fm.attributesOfItem(atPath: file.path)[.posixPermissions] {
             try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: changed.path)
         }
+        let descriptor = open(changed.path, O_RDONLY)
+        if descriptor >= 0 {
+            _ = fcntl(descriptor, F_FULLFSYNC)
+            close(descriptor)
+        }
         guard rename(changed.path, file.path) == 0 else { throw SFTPError(message: String(cString: strerror(errno))) }
-        cache.withLock { $0[file.path] = nil }
+        let listedAs = [file.path, staging.archive.path]
+        cache.withLock { for path in listedAs { $0[path] = nil } }
     }
 
     // MARK: - tar and zip
@@ -615,6 +670,8 @@ struct ArchiveEntry: Equatable, Sendable {
     /// The archive holds this name more than once (é as one character or as two is the same name, as
     /// it is on disk); the last one counts, as it does for tar.
     var isRepeated = false
+    /// A folder the archive has no entry for: it is there because something in it is.
+    var isImplied = false
 }
 
 /// Parses `tar -tv --numeric-owner` output (bsdtar, for any archive format), which looks like `ls -ln`:
@@ -635,7 +692,8 @@ enum ArchiveListing {
             entries[entry.path] = entry
             var folder = ArchiveListing.parentPath(entry.path)
             while !folder.isEmpty, entries[folder] == nil {
-                entries[folder] = ArchiveEntry(path: folder, member: folder, isDirectory: true, size: 0, modified: nil)
+                entries[folder] = ArchiveEntry(path: folder, member: folder, isDirectory: true, size: 0, modified: nil,
+                                               isImplied: true)
                 folder = ArchiveListing.parentPath(folder)
             }
         }

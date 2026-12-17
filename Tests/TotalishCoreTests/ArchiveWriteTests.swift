@@ -14,8 +14,14 @@ private struct Zip {
                         "docs/-dash", "docs/@at", #"docs/back\slash"#, "other/keep (1).txt"]
 
     /// `flags`: "-D" leaves out the entries for the folders themselves.
+    /// When the packed files were last written: an hour ago, at second 20 of its minute.
+    let packed = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60 - 3600 + 20)
+
     init(_ names: [String] = Zip.names, flags: [String] = []) throws {
-        for name in names { try s.file("packed/" + name, "content of " + name) }
+        for name in names {
+            let file = try s.file("packed/" + name, "content of " + name)
+            try FileManager.default.setAttributes([.modificationDate: packed], ofItemAtPath: file.path)
+        }
         file = try s.dir("folder").appendingPathComponent("a.zip")
         try tool("zip", ["-q", "-r"] + flags + [file.path, "."], in: s.root.appendingPathComponent("packed"))
     }
@@ -224,6 +230,14 @@ private func tool(_ name: String, _ arguments: [String], in directory: URL? = ni
     try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86400 * 3)], ofItemAtPath: old.path)
     #expect(try z.copy([old], to: z.top.child("docs"), policy: .overwriteIfNewer).isEmpty)
     #expect(try z.read("docs/b.txt") == "mine docs/b.txt")
+    // An entry's date is known to the minute: a file from earlier or later in that minute is not newer
+    // (it may be the older one), one from the next minute is.
+    let same = try z.s.file("same/star1.txt", "same minute")
+    for (seconds, replaces) in [(-15.0, false), (35, false), (45, true)] {
+        try FileManager.default.setAttributes([.modificationDate: z.packed.addingTimeInterval(seconds)], ofItemAtPath: same.path)
+        #expect(try z.copy([same], to: z.top.child("docs"), policy: .overwriteIfNewer).isEmpty)
+        #expect(try z.read("docs/star1.txt") == (replaces ? "same minute" : "content of docs/star1.txt"), "\(seconds) s")
+    }
     // A file does not replace a folder, nor a folder a file.
     let asFile = try z.s.file("clash/docs", "a file")
     let wrong = try z.copy([asFile], to: z.top, policy: .overwrite)
@@ -312,6 +326,76 @@ private func tool(_ name: String, _ arguments: [String], in directory: URL? = ni
 
     #expect { try Archive.add(staging, progress: TransferProgress()) } throws: { "\($0)".contains("changed meanwhile") }
     #expect(try Data(contentsOf: z.file) == theirs)
+
+    // Another file of the same size and date in its place is another archive too.
+    let again = try Archive.Staging(for: z.file)
+    defer { again.remove() }
+    try "mine".write(to: try again.place(for: z.top.child("mine.txt")), atomically: true, encoding: .utf8)
+    let fm = FileManager.default
+    let swapped = z.s.root.appendingPathComponent("swapped.zip")
+    try theirs.write(to: swapped)
+    try fm.setAttributes([.modificationDate: try #require(try fm.attributesOfItem(atPath: z.file.path)[.modificationDate])],
+                         ofItemAtPath: swapped.path)
+    #expect(rename(swapped.path, z.file.path) == 0)
+    #expect { try Archive.add(again, progress: TransferProgress()) } throws: { "\($0)".contains("changed meanwhile") }
+    #expect(try Data(contentsOf: z.file) == theirs && z.listed() == ["a.txt", "theirs.txt"])
+}
+
+@Test func aLinkToAZipStaysALinkAndItsFileIsChanged() throws {
+    let z = try Zip()
+    let link = try z.s.dir("links").appendingPathComponent("linked.zip")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: z.file)
+    let top = URL.archive(link)
+    #expect(try Archive.list(top, showHidden: true).map(\.name) == ["..", "docs", "other", "read me.txt"])
+    let file = try z.s.file("src/new.txt", "new")
+
+    #expect(try z.copy([file], to: top.child("docs")).isEmpty)
+    #expect(Archive.makeDirectory(top.child("made")).isEmpty)
+    #expect(Transfers.delete([top.child("read me.txt")]).isEmpty)
+    // Listed anew through the link, and it is the file behind it that changed.
+    #expect(try Archive.list(top, showHidden: true).map(\.name) == ["..", "docs", "made", "other"])
+    #expect(try z.read("docs/new.txt") == "new" && z.listed().contains("made") && !z.listed().contains("read me.txt"))
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == z.file.path)
+    // Collected next to the file, not next to the link; nothing is left in either place.
+    #expect(try z.besideIt == ["a.zip"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: link.deletingLastPathComponent().path) == ["linked.zip"])
+}
+
+@Test func aZipProtectedAgainstWritingIsNotChanged() throws {
+    let z = try Zip()
+    let fm = FileManager.default
+    try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: z.file.path)
+    let before = try Data(contentsOf: z.file)
+    let file = try z.s.file("src/new.txt", "new")
+    for errors in [try z.copy([file], to: z.top, .move), Archive.makeDirectory(z.top.child("made")),
+                   Transfers.delete([z.top.child("read me.txt")])] {
+        #expect(errors.count == 1 && errors[0].message.contains("protected against writing"), "\(errors)")
+    }
+    #expect(try Data(contentsOf: z.file) == before && z.besideIt == ["a.zip"] && z.s.read("src/new.txt") == "new")
+    #expect(try fm.attributesOfItem(atPath: z.file.path)[.posixPermissions] as? Int == 0o444)
+
+    // Writable again, it is changed, and the new file has the permissions the old one had.
+    try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: z.file.path)
+    #expect(try z.copy([file], to: z.top).isEmpty)
+    #expect(try z.read("new.txt") == "new")
+    #expect(try fm.attributesOfItem(atPath: z.file.path)[.posixPermissions] as? Int == 0o640)
+}
+
+@Test func namesTheCollectingFolderTakesForOneAreFound() {
+    func collision(_ paths: String...) -> [String]? { Archive.Staging.collision(in: paths).map { [$0.0, $0.1] } }
+    #expect(collision("/s/add/docs/README.md", "/s/add/docs/a.txt", "/s/add/docs/Readme.md")
+        == ["/s/add/docs/README.md", "/s/add/docs/Readme.md"])
+    #expect(collision("/s/add/Docs", "/s/add/docs/a.txt", "/s/add/DOCS") == ["/s/add/Docs", "/s/add/DOCS"])
+    #expect(collision("/s/add/\u{E9}.txt", "/s/add/e\u{301}.txt") != nil) // é as one character and as two
+    #expect(collision("/s/add/a/README.md", "/s/add/b/readme.md", "/s/add/readme.md") == nil)
+    #expect(collision() == nil)
+}
+
+@Test func deletingAFolderLeavesNamesThatOnlyBeginLikeIt() throws {
+    let z = try Zip(["docs/a.txt", "docs2/b.txt", "docs.txt", "docs /c.txt", "do/cs.txt"])
+    #expect(Transfers.delete([z.top.child("docs")]).isEmpty)
+    #expect(try z.listed() == ["do", "do/cs.txt", "docs ", "docs /c.txt", "docs.txt", "docs2", "docs2/b.txt"])
+    #expect(try z.read("docs2/b.txt") == "content of docs2/b.txt")
 }
 
 // MARK: - New folders
@@ -527,6 +611,17 @@ private struct Hostile {
     #expect(Transfers.delete([h.top.child("docs")]).isEmpty)
     #expect(try h.raw.contains("docs/../../escaped.txt") && !h.raw.contains("docs/ab.txt"))
     try h.expectUntouchedOutside()
+
+    // A folder that is only there through an entry zip does not find: said for the entry, and zip is
+    // not run for a folder that has no entry of its own.
+    let implied = Transfers.delete([h.top.child("dot")])
+    #expect(implied.map(\.source.archivePath) == ["dot/a.txt"] && implied[0].message.contains("cannot be deleted"), "\(implied)")
+    #expect(try h.raw.contains("dot/b.txt") == false && h.raw.contains("./dot/a.txt"))
+    let kept = try Data(contentsOf: h.file)
+    let only = Transfers.delete([h.top.child("dot")])
+    #expect(only.map(\.source.archivePath) == ["dot/a.txt"] && only[0].message.contains("cannot be deleted"), "\(only)")
+    #expect(try Data(contentsOf: h.file) == kept)
+    try h.expectUntouchedOutside()
 }
 
 @Test func nothingIsAddedUnderANameThatLeadsOut() throws {
@@ -549,6 +644,18 @@ private struct Hostile {
     #expect(try Data(contentsOf: h.file) != before)
     #expect(try FileManager.default.contentsOfDirectory(atPath: h.s.root.appendingPathComponent("src").path).sorted()
         == ["Link", "mine.txt", "outside"])
+
+    // Two sources for one place (search results can hold a link and a folder of one name): the second
+    // would be written through the first. It is refused, and a move keeps it.
+    try h.s.file("b/docs2/inner.txt", "inner")
+    let folder = h.s.root.appendingPathComponent("b/docs2")
+    let twice = Transfers.transfer(.move, plan: [(link, h.top.child("docs2")), (folder, h.top.child("docs2")),
+                                                 (file, h.top.child("DOCS2"))], policy: .overwrite)
+    #expect(twice.count == 2 && twice.allSatisfy { $0.message.contains("is being added") }, "\(twice)")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+    #expect(h.s.read("b/docs2/inner.txt") == "inner" && h.s.read("src/mine.txt") == "mine")
+    #expect(try Archive.index(of: h.file)["docs2"]?.isSymlink == true)
+    #expect(!FileManager.default.fileExists(atPath: link.path) && (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == nil)
 }
 
 // MARK: - In the queue: remote sources, Pause and Cancel

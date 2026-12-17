@@ -161,8 +161,12 @@ first collected in a hidden folder next to the archive (cloned on the same volum
 otherwise), then `/usr/bin/zip` writes the changed archive there as a new file, and that file takes the
 place of the archive in one step when it is complete. A change that is cancelled or fails leaves the
 archive exactly as it was and nothing beside it; so does one whose archive was changed by something else
-in the meantime. The entries that are not replaced or deleted are copied over as they are, not packed
-again. When the change is done, the panel shows the archive again at the same folder inside it, with the
+in the meantime. Only if the app is force-quit or crashes in the middle can the hidden folder
+(`.tc-archive-…`) stay behind next to the archive, which is untouched then too; delete it by hand. The
+entries that are not replaced or deleted are copied over as they are, not packed again. The new file
+gets the permissions of the old one; its owner, access control list, extended attributes (Finder tags)
+and creation date are not carried over. An archive that is protected against writing is not changed,
+and of a symbolic link to a zip the file it points at is changed, the link stays. When the change is done, the panel shows the archive again at the same folder inside it, with the
 cursor on what was added, or on the neighbour of what was deleted.
 
 Not possible inside a zip either: F4, ⇧F6, ⌃M, moving files out with F6 (copy them out with F5, then
@@ -172,7 +176,11 @@ why instead of acting. Names are taken as they are: `*`, `?`, `[` and a leading 
 special. Refused with a message, and nothing is changed: a name with a line break or another control
 character, a path with `..` in it or one that leads through a file of the archive, and replacing or
 deleting an entry the archive stores under a name `zip` does not find again (`./a.txt`, `/a.txt`, or a
-name that is not UTF-8). Entries that are not listed (see above) are left in the archive untouched.
+name that is not UTF-8). Also refused, with the sources kept: two files of one transfer that would
+land on the same name in the same folder of the archive, and a folder holding two names that differ
+only in upper and lower case (`README.md` and `Readme.md` from a disk that tells them apart): add
+those one at a time. Overwrite if Newer compares with an entry to the minute, the precision of an
+archive's listing. Entries that are not listed (see above) are left in the archive untouched.
 Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
 is inside an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on
 this Mac only: Return on an archive on a remote machine asks you to copy it here first.

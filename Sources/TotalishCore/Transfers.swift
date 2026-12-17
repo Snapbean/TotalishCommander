@@ -68,7 +68,7 @@ public enum Transfers {
         let unit: Calendar.Component
         if source.isDateOnly || existing.isDateOnly {
             unit = .day
-        } else if source.url.needsLocalCopy || existing.url.isRemote {
+        } else if source.url.needsLocalCopy || existing.url.needsLocalCopy {
             unit = .minute // an archive's listing is no more precise than a remote one
         } else {
             return a > b
@@ -323,6 +323,15 @@ public enum Transfers {
         if target.isArchive {
             // Collected next to the archive, as a copy to a folder on this Mac; zip adds it when the transfer ends.
             let place = try packing.staging(for: target).place(for: target)
+            // Two names the folder there takes for one (README.md and Readme.md from a disk that tells
+            // them apart) would arrive as one file, and a move would still remove both.
+            let (dirs, files) = tree.layout(source, at: place)
+            if let (first, second) = Archive.Staging.collision(in: dirs.map(path) + files.map { path($0.to) }) {
+                progress.skip(tree.size(of: source) * weight)
+                throw SFTPError(message: "\(URL(fileURLWithPath: first).lastPathComponent) and "
+                    + "\(URL(fileURLWithPath: second).lastPathComponent) in it differ only in upper and lower case, "
+                    + "which the folder they are collected in cannot keep apart. Add them one at a time.")
+            }
             let unsent = try copyFresh(source, in: tree, to: place, progress: progress, unpacking: &unpacking)
             errors += unsent
             if kind == .move {
