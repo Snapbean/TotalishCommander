@@ -199,6 +199,14 @@ func remoteRoundTrip() throws {
     #expect(try SFTP.item(at: inPlace)?.size == 1 && SFTP.item(at: panelFolder.child("a.txt"))?.size == 1)
     // The name is taken now: asked about, as in F5.
     #expect(try Transfers.conflicts(in: inPlacePlan).map(\.target) == [inPlace])
+    // Another spelling of the own name is not overwritten, whatever the machine makes of case: both are kept.
+    let respelled = try Transfers.plan(sources: [panelFolder.child("a.txt")], destination: panelFolder.child("A.TXT"))
+    #expect(try Transfers.conflicts(in: respelled).isEmpty)
+    errors = Transfers.transfer(.copy, plan: respelled, policy: .overwrite)
+    #expect(errors.isEmpty, "\(errors)")
+    // "a (2).txt" is there already, and names are passed over whatever their case.
+    #expect(try SFTP.item(at: panelFolder.child("a.txt"))?.size == 1 && SFTP.item(at: panelFolder.child("A (3).TXT"))?.size == 1)
+    try SFTP.remove(panelFolder.child("A (3).TXT"), isDirectory: false)
     let subfolder = Location.parse("backup/2026/", relativeTo: panelFolder)
     #expect(CopyInPlace.entry(of: panelFolder, holding: subfolder) == "backup")
     errors = Transfers.transfer(.copy, plan: try Transfers.plan(sources: [panelFolder.child("a.txt"), inPlace], destination: subfolder),

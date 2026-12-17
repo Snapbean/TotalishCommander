@@ -12,7 +12,8 @@ extension MainWindowController {
         guard !sources.isEmpty else { return NSSound.beep() }
         if refusesChange(in: active) || refusesResults(in: active) { return }
         let input: String?
-        if sources.count == 1, let item = active.items.first(where: { $0.url == sources[0] }) {
+        let single = sources.count == 1 ? active.items.first { $0.url == sources[0] } : nil
+        if let item = single {
             let proposal = copyInPlaceProposal(for: item)
             input = Dialogs.prompt(title: "Copy \"\(item.name)\" as:", value: proposal.name,
                                    selection: NSRange(location: 0, length: proposal.baseLength), confirm: "Copy")
@@ -21,7 +22,7 @@ extension MainWindowController {
                                    value: "", confirm: "Copy")
         }
         guard let input else { return }
-        copyInPlace(sources, to: input, from: origin)
+        copyInPlace(sources, single: single, to: input, from: origin)
     }
 
     /// The new name ⇧F5 proposes for `item`. Names the quick filter hides are taken too.
@@ -39,11 +40,11 @@ extension MainWindowController {
 
     /// Copies `sources` to what was typed in the ⇧F5 dialog, read in the folder of the tab it was started
     /// in (see `CopyInPlace.destination`). The cursor ends on the copy, or on the folder it went to.
-    func copyInPlace(_ sources: [URL], to input: String, from origin: Origin) {
+    /// `single` is the one file or folder the dialog proposed a name for.
+    func copyInPlace(_ sources: [URL], single: FileItem? = nil, to input: String, from origin: Origin) {
         guard !input.isEmpty, let panel = origin.active else { return }
         let folder = panel.directory
-        let isDirectory = panel.allItems.first { $0.url == sources.first }?.isDirectory ?? false
-        let (target, intoFolder) = CopyInPlace.destination(for: input, sources: sources, isDirectory: isDirectory,
+        let (target, intoFolder) = CopyInPlace.destination(for: input, sources: sources, isDirectory: single?.isDirectory ?? false,
                                                            in: folder, siblings: Self.names(in: panel))
         transfer(.copy, sources, to: target, from: origin,
                  focus: CopyInPlace.entry(of: folder, holding: target).map { ($0, folder) }, intoFolder: intoFolder)

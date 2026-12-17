@@ -521,9 +521,16 @@ public enum Transfers {
     static func isSelf(_ source: URL, _ target: URL) -> Bool {
         guard source.isSameMachine(as: target) else { return false }
         if realPath(source) == realPath(target) { return true }
+        // Whether a remote machine ignores case is not known (macOS and Windows do): a path that only
+        // differs in case is taken for the same file there, as `rename` does. On a machine that tells them
+        // apart this keeps both where it could have overwritten, which loses nothing.
+        if source.isRemote { return source.remotePath.lowercased() == target.remotePath.lowercased() }
+        // Where case counts, two such names with one inode are two hard links, not one file.
         guard source.isFileURL, target.isFileURL,
               source.lastPathComponent.compare(target.lastPathComponent, options: .caseInsensitive) == .orderedSame,
-              let sourceFolder = source.parentDirectory, let targetFolder = target.parentDirectory else { return false }
+              let sourceFolder = source.parentDirectory, let targetFolder = target.parentDirectory,
+              (try? sourceFolder.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+                  .volumeSupportsCaseSensitiveNames == false else { return false }
         return isSameFile(source, target, following: false) && isSameFile(sourceFolder, targetFolder, following: true)
     }
 

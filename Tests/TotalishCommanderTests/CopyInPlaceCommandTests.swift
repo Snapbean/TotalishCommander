@@ -121,6 +121,23 @@ import Testing
         #expect(panel.marked.map(\.lastPathComponent) == ["a.txt"]) // the hidden mark stays
     }
 
+    /// A locked tab keeps its folder; the copy stays in it, so no tab is opened and the cursor of the
+    /// locked tab ends on the copy.
+    @Test func inALockedTabTheCopyArrivesWithoutANewTab() async throws {
+        let locked = panel
+        controller.leftSide.toggleLock()
+        defer { // the lock is saved with the tabs: neither it nor the tabs stay for another suite
+            if locked.isLocked { controller.leftSide.toggleLock() }
+            Self.forgetSavedTabs()
+        }
+        let item = try cursor(on: "b.txt")
+        controller.copyInPlace([item.url], single: item, to: "kept/", from: controller.origin)
+        try await wait("the cursor of the locked tab is on the folder the copy went to") { locked.cursorItem?.name == "kept" }
+        #expect(read("source/kept/b.txt") == "B")
+        #expect(controller.leftSide.tabs.count == 1 && controller.left === locked)
+        #expect(locked.isLocked && locked.directory.path == source.path)
+    }
+
     /// One file with a slash at the end of the answer goes into that folder, which is made for it.
     @Test func aSlashAtTheEndPutsTheFileIntoAFolderMadeForIt() async throws {
         let item = try cursor(on: "a.txt")
@@ -139,13 +156,13 @@ import Testing
         try Data("H".utf8).write(to: source.appendingPathComponent(".hidden"))
         panel.reload()
         var item = try cursor(on: "docs")
-        controller.copyInPlace([item.url], to: "docs", from: controller.origin)
+        controller.copyInPlace([item.url], single: item, to: "docs", from: controller.origin)
         try await wait("the cursor is on the copy of the folder") { panel.cursorItem?.name == "docs (2)" }
         #expect(read("source/docs (2)/d.txt") == "D" && read("source/docs/d.txt") == "D")
         #expect(read("source/docs/docs/d.txt") == nil)
 
         item = try cursor(on: "a.txt")
-        controller.copyInPlace([item.url], to: "a.txt", from: controller.origin)
+        controller.copyInPlace([item.url], single: item, to: "a.txt", from: controller.origin)
         try await wait("the cursor is on the copy of the file") { panel.cursorItem?.name == "a (2).txt" }
         #expect(read("source/a (2).txt") == "A")
     }

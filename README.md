@@ -85,7 +85,9 @@ path F5 accepts); it is created if missing. One file goes into a folder too when
 an existing folder is merged, a name that is taken brings the same questions, and the copy runs in the
 queue with its progress bar, Pause and Cancel. Typing the file's or folder's own name keeps both, under
 the name that was proposed, and so does another spelling of it where the volume ignores case (`A.txt`
-for `a.txt`): a file is never overwritten with itself, by ⇧F5 or by F5. The proposed name passes over
+for `a.txt`): a file is never overwritten with itself, by ⇧F5 or by F5. A remote machine does not say
+whether it ignores case, so there a name that differs only in case always keeps both, also on a
+machine where it is another file. The proposed name passes over
 every name in the folder, hidden files included; on a remote machine only over the names the panel
 lists, where a hidden file in the way brings the usual question. Afterwards the cursor is on the new
 copy, or on the folder it went to. It stays where it was when that entry is not listed (the copy failed,

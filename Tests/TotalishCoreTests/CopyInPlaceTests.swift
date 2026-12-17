@@ -192,13 +192,39 @@ struct CopyInPlaceTests {
 
     // MARK: - Another spelling of the own name, on a volume that ignores case
 
-    private func ignoresCase(_ s: Sandbox) throws -> Bool {
-        try s.root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == false
+    /// Whether the volume of the scratch folders takes "a.txt" and "A.txt" for one name.
+    private static let ignoresCase = (try? FileManager.default.temporaryDirectory
+        .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?.volumeSupportsCaseSensitiveNames == false
+
+    /// Where case counts, "a.txt" and "A.txt" with one inode are two hard links: two files, and one may
+    /// be overwritten with the other.
+    @Test(.enabled(if: !ignoresCase))
+    func whereCaseCountsHardLinksOfTheSameNameInAnotherCaseAreTwoFiles() throws {
+        let s = try Sandbox()
+        let source = try s.file("f/a.txt", "A")
+        let link = s.root.appendingPathComponent("f/A.txt")
+        try FileManager.default.linkItem(at: source, to: link)
+        #expect(!Transfers.isSelf(source, link))
+        #expect(try Transfers.conflicts(in: [(source, link)]).map(\.target) == [link])
     }
 
-    @Test func overwritingAnotherSpellingOfTheOwnNameKeepsTheFile() throws {
+    /// A remote machine may ignore case too (macOS, Windows), and does not say: a path that differs
+    /// only in case is taken for the file itself, so it is never removed to make room for its own copy.
+    @Test func onARemoteMachineAnotherSpellingOfTheOwnNameCountsAsTheFileItself() {
+        let source = URL.remote(host: "workserver", path: "/home/mira/a.txt")
+        #expect(Transfers.isSelf(source, .remote(host: "workserver", path: "/home/mira/A.txt")))
+        #expect(Transfers.isSelf(source, .remote(host: "workserver", path: "/home/mira/a.txt")))
+        #expect(!Transfers.isSelf(source, .remote(host: "workserver", path: "/home/mira/b.txt")))
+        #expect(!Transfers.isSelf(source, .remote(host: "otherserver", path: "/home/mira/A.txt")))
+        #expect(!Transfers.isSelf(source, URL(fileURLWithPath: "/home/mira/A.txt")))
+        let folder = URL.remote(host: "workserver", path: "/home/mira")
+        let typed = CopyInPlace.destination(for: "A.TXT", sources: [source], isDirectory: false, in: folder, siblings: ["a.txt"])
+        #expect(typed.target == folder.child("a (2).txt"))
+    }
+
+    @Test(.enabled(if: ignoresCase))
+    func overwritingAnotherSpellingOfTheOwnNameKeepsTheFile() throws {
         let s = try Sandbox()
-        guard try ignoresCase(s) else { return }
         let source = try s.file("f/a.txt", "A")
         let folder = s.root.appendingPathComponent("f")
         let target = Location.parse("A.txt", relativeTo: folder)
@@ -223,9 +249,9 @@ struct CopyInPlaceTests {
         #expect(!Transfers.isSelf(source, try s.file("g/A.txt", "A")))
     }
 
-    @Test func aFolderUnderAnotherSpellingOfItsNameIsNeitherOverwrittenNorCopiedIntoItself() throws {
+    @Test(.enabled(if: ignoresCase))
+    func aFolderUnderAnotherSpellingOfItsNameIsNeitherOverwrittenNorCopiedIntoItself() throws {
         let s = try Sandbox()
-        guard try ignoresCase(s) else { return }
         try s.file("f/Docs/sub/a.txt", "A")
         let file = try s.file("f/b.txt", "B")
         let folder = s.root.appendingPathComponent("f")
