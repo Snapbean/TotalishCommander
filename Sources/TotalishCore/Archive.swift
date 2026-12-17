@@ -354,22 +354,34 @@ public enum Archive {
             try Archive.checkChangeable(archive)
             self.archive = archive
             file = archive.resolvingSymlinksInPath()
+            stamp = try Archive.stamp(of: file) // first: an archive that is gone is said to be gone
             // A rename would replace a file that is protected against writing like any other.
             guard FileManager.default.isWritableFile(atPath: file.path) else {
                 throw SFTPError(message: "\(archive.lastPathComponent) is protected against writing, so it is not changed.")
             }
-            stamp = try Archive.stamp(of: file)
             entries = try Archive.index(of: archive)
-            folder = file.deletingLastPathComponent().appendingPathComponent(".tc-archive-\(UUID().uuidString)")
+            let beside = file.deletingLastPathComponent()
+            folder = beside.appendingPathComponent(".tc-archive-\(UUID().uuidString)")
+            ignoresCase = (try? beside.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+                .volumeSupportsCaseSensitiveNames) != true
             try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
         }
 
-        /// Two of `paths` that the folder the files are collected in would take for one (on most Macs
-        /// it ignores case, and é as one character or as two): the second would overwrite the first there.
-        static func collision(in paths: [String]) -> (String, String)? {
+        /// Whether the disk the files are collected on takes README.md and Readme.md for one name, as most Macs' do.
+        private let ignoresCase: Bool
+
+        /// Two of `paths` that the folder the files are collected in would take for one: the second
+        /// would overwrite the first there.
+        func collision(in paths: [String]) -> (String, String)? {
+            Self.collision(in: paths, ignoringCase: ignoresCase)
+        }
+
+        /// A Mac's disk takes é as one character and as two for one name, and most take upper and lower case for one.
+        static func collision(in paths: [String], ignoringCase: Bool) -> (String, String)? {
             var seen: [String: String] = [:]
             for path in paths {
-                let key = path.precomposedStringWithCanonicalMapping.lowercased()
+                let composed = path.precomposedStringWithCanonicalMapping
+                let key = ignoringCase ? composed.lowercased() : composed
                 if let first = seen[key] { return (first, path) }
                 seen[key] = path
             }
@@ -442,8 +454,9 @@ public enum Archive {
         var source = file
         if !stale.isEmpty {
             source = staging.folder.appendingPathComponent("pruned.zip")
-            // Left in, it would be in the archive a second time next to its successor.
-            if let kept = try zip(file, deleting: stale, to: source, in: staging, progress: progress).first {
+            // Left in, it would be in the archive a second time next to its successor. (For safety: no
+            // archive is known in which zip misses an entry that `unreachable` lets through.)
+            if let kept = try zip(file, deleting: stale, to: source, in: staging, progress: progress).missed.first {
                 throw SFTPError(message: "zip did not find \(kept.path) in the archive to replace it. Nothing was added.")
             }
         }
@@ -511,11 +524,13 @@ public enum Archive {
             // A folder that is only there through what is in it has no entry of its own to delete.
             guard doomed.contains(where: { !$0.isImplied }) else { return errors }
             let changed = staging.folder.appendingPathComponent("changed.zip")
-            for kept in try zip(staging.file, deleting: doomed, to: changed, in: staging, progress: progress) {
+            // For safety, as in `add`: what zip did not find is still there, and is said to be.
+            let (missed, written) = try zip(staging.file, deleting: doomed, to: changed, in: staging, progress: progress)
+            for kept in missed {
                 errors.append(TransferError(source: .archive(file, path: kept.path),
                                             message: "zip did not find it in the archive, so it was not deleted."))
             }
-            try replace(staging, with: changed)
+            if written { try replace(staging, with: changed) }
             return errors
         }
     }
@@ -535,10 +550,10 @@ public enum Archive {
     }
 
     /// Writes `file` without `entries` to `target`. Returns the entries zip did not find, which are
-    /// therefore still there. A folder the archive does not list itself (only what is in it) has no
-    /// entry to delete: that zip does not find it is as it should be.
+    /// therefore still there; when it found none of them, nothing is `written`. A folder the archive does
+    /// not list itself (only what is in it) has no entry to delete: that zip does not find it is as it should be.
     private static func zip(_ file: URL, deleting entries: [ArchiveEntry], to target: URL, in staging: Staging,
-                            progress: TransferProgress) throws -> [ArchiveEntry] {
+                            progress: TransferProgress) throws -> (missed: [ArchiveEntry], written: Bool) {
         let list = staging.folder.appendingPathComponent("doomed")
         // A folder's name ends with a slash in a zip.
         let names = entries.map { $0.member + ($0.isDirectory ? "/" : "") }
@@ -551,9 +566,9 @@ public enum Archive {
                 missed.insert(String(warning.1))
             }
         } catch let error as SFTPError where error.message.contains("Nothing to do!") {
-            throw SFTPError(message: "zip found none of the entries in the archive, so nothing was deleted.")
+            return (entries.filter { !$0.isImplied }, false)
         }
-        return Swift.zip(entries, names).filter { !$0.isImplied && missed.contains($1) }.map(\.0)
+        return (Swift.zip(entries, names).filter { !$0.isImplied && missed.contains($1) }.map(\.0), true)
     }
 
     /// Puts the complete `changed` archive in the place of the one `staging` began with, in one step,
@@ -570,7 +585,7 @@ public enum Archive {
         }
         let descriptor = open(changed.path, O_RDONLY)
         if descriptor >= 0 {
-            _ = fcntl(descriptor, F_FULLFSYNC)
+            if fcntl(descriptor, F_FULLFSYNC) == -1 { fsync(descriptor) } // not every disk can do the full one
             close(descriptor)
         }
         guard rename(changed.path, file.path) == 0 else { throw SFTPError(message: String(cString: strerror(errno))) }

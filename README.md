@@ -166,8 +166,9 @@ in the meantime. Only if the app is force-quit or crashes in the middle can the 
 entries that are not replaced or deleted are copied over as they are, not packed again. The new file
 gets the permissions of the old one; its owner, access control list, extended attributes (Finder tags)
 and creation date are not carried over. An archive that is protected against writing is not changed,
-and of a symbolic link to a zip the file it points at is changed, the link stays. When the change is done, the panel shows the archive again at the same folder inside it, with the
-cursor on what was added, or on the neighbour of what was deleted.
+and of a symbolic link to a zip the file it points at is changed, the link stays. When the change is
+done, the panel shows the archive again at the same folder inside it, with the cursor on what was added,
+or on the neighbour of what was deleted.
 
 Not possible inside a zip either: F4, ⇧F6, ⌃M, moving files out with F6 (copy them out with F5, then
 delete them with F8) and ⌥F5. Inside any other archive F6, F7 and F8 are switched off as well, and so
@@ -178,8 +179,8 @@ character, a path with `..` in it or one that leads through a file of the archiv
 deleting an entry the archive stores under a name `zip` does not find again (`./a.txt`, `/a.txt`, or a
 name that is not UTF-8). Also refused, with the sources kept: two files of one transfer that would
 land on the same name in the same folder of the archive, and a folder holding two names that differ
-only in upper and lower case (`README.md` and `Readme.md` from a disk that tells them apart): add
-those one at a time. Overwrite if Newer compares with an entry to the minute, the precision of an
+only in upper and lower case (`README.md` and `Readme.md` from a disk that tells them apart, unless the
+archive is on such a disk itself): add those one at a time. Overwrite if Newer compares with an entry to the minute, the precision of an
 archive's listing. Entries that are not listed (see above) are left in the archive untouched.
 Compare Folders (⇧F2) and Synchronize Folders (⌃S) are switched off while a panel
 is inside an archive. F9 and the command bar work in the folder the archive is in. Archives are browsed on

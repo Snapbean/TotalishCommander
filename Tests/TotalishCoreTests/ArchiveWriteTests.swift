@@ -367,11 +367,20 @@ private func tool(_ name: String, _ arguments: [String], in directory: URL? = ni
     try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: z.file.path)
     let before = try Data(contentsOf: z.file)
     let file = try z.s.file("src/new.txt", "new")
-    for errors in [try z.copy([file], to: z.top, .move), Archive.makeDirectory(z.top.child("made")),
-                   Transfers.delete([z.top.child("read me.txt")])] {
+    for name in ["a.txt", "sub/b.txt", "sub/c.txt"] { try z.s.file("src/docs/" + name, "more") }
+    let folder = z.s.root.appendingPathComponent("src/docs") // merges with the one in the archive, file by file
+    // Said once for the archive, however many files were to go into it.
+    for errors in [try z.copy([file, folder], to: z.top, .move), try z.copy([file, folder], to: z.top.child("fresh")),
+                   Archive.makeDirectory(z.top.child("made")),
+                   Transfers.delete([z.top.child("read me.txt"), z.top.child("docs")])] {
         #expect(errors.count == 1 && errors[0].message.contains("protected against writing"), "\(errors)")
+        #expect(errors.first?.source.lastPathComponent == "a.zip")
     }
     #expect(try Data(contentsOf: z.file) == before && z.besideIt == ["a.zip"] && z.s.read("src/new.txt") == "new")
+    #expect(z.s.read("src/docs/sub/c.txt") == "more")
+    // An archive that is gone is said to be gone, not to be protected.
+    let gone = try z.copy([file, folder], to: .archive(z.s.root.appendingPathComponent("folder/gone.zip")))
+    #expect(gone.count == 1 && !gone[0].message.contains("protected"), "\(gone)")
     #expect(try fm.attributesOfItem(atPath: z.file.path)[.posixPermissions] as? Int == 0o444)
 
     // Writable again, it is changed, and the new file has the permissions the old one had.
@@ -382,13 +391,60 @@ private func tool(_ name: String, _ arguments: [String], in directory: URL? = ni
 }
 
 @Test func namesTheCollectingFolderTakesForOneAreFound() {
-    func collision(_ paths: String...) -> [String]? { Archive.Staging.collision(in: paths).map { [$0.0, $0.1] } }
+    func collision(_ paths: String..., ignoringCase: Bool = true) -> [String]? {
+        Archive.Staging.collision(in: paths, ignoringCase: ignoringCase).map { [$0.0, $0.1] }
+    }
     #expect(collision("/s/add/docs/README.md", "/s/add/docs/a.txt", "/s/add/docs/Readme.md")
         == ["/s/add/docs/README.md", "/s/add/docs/Readme.md"])
     #expect(collision("/s/add/Docs", "/s/add/docs/a.txt", "/s/add/DOCS") == ["/s/add/Docs", "/s/add/DOCS"])
     #expect(collision("/s/add/\u{E9}.txt", "/s/add/e\u{301}.txt") != nil) // é as one character and as two
     #expect(collision("/s/add/a/README.md", "/s/add/b/readme.md", "/s/add/readme.md") == nil)
     #expect(collision() == nil)
+    // A disk that tells upper and lower case apart keeps such names apart, but not the two ways to store é.
+    #expect(collision("/s/add/README.md", "/s/add/Readme.md", ignoringCase: false) == nil)
+    #expect(collision("/s/add/\u{E9}.txt", "/s/add/e\u{301}.txt", ignoringCase: false) != nil)
+}
+
+/// On a disk that tells upper and lower case apart, as a remote machine's usually does. Opt-in:
+/// `TC_CASE_SENSITIVE_TEST=1 swift test --filter namesThatDifferOnlyInCase`. It creates a 64 MB disk image
+/// in its sandbox, mounts it there (not under /Volumes, not shown in Finder) and detaches it afterwards.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TC_CASE_SENSITIVE_TEST"] != nil))
+func namesThatDifferOnlyInCaseAreNotMergedOnTheirWayIntoAZip() throws {
+    let z = try Zip(["a.txt"])
+    let image = z.s.root.appendingPathComponent("case-sensitive.dmg"), volume = try z.s.dir("volume")
+    try tool("hdiutil", ["create", "-quiet", "-size", "64m", "-fs", "Case-sensitive APFS", "-volname", "tc-case", image.path])
+    try tool("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", volume.path, image.path])
+    defer { _ = try? tool("hdiutil", ["detach", "-quiet", "-force", volume.path]) }
+    try z.s.file("volume/far/tree/README.md", "upper")
+    try z.s.file("volume/far/tree/Readme.md", "lower")
+    try z.s.file("volume/far/tree/other.txt", "other")
+    try z.s.file("volume/far/single.txt", "single")
+    let far = volume.appendingPathComponent("far"), tree = far.appendingPathComponent("tree")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: tree.path).count == 3)
+
+    // Next to the archive the two would be one file: the folder is refused, and the move keeps all of it.
+    let progress = TransferProgress()
+    let errors = try z.copy([tree, far.appendingPathComponent("single.txt")], to: z.top, .move, progress: progress)
+    #expect(errors.count == 1 && errors[0].source.lastPathComponent == "tree" && errors[0].message.contains("one name"), "\(errors)")
+    #expect(z.s.read("volume/far/tree/README.md") == "upper" && z.s.read("volume/far/tree/Readme.md") == "lower")
+    #expect(z.s.read("volume/far/tree/other.txt") == "other" && !z.s.exists("volume/far/single.txt"))
+    #expect(try z.listed() == ["a.txt", "single.txt"] && z.besideIt == ["a.zip"])
+    #expect(progress.snapshot.doneBytes == progress.snapshot.totalBytes)
+
+    // One at a time they both arrive: the archive tells them apart.
+    for name in ["README.md", "Readme.md"] {
+        #expect(try z.copy([tree.appendingPathComponent(name)], to: z.top.child("tree").child(name)).isEmpty, "\(name)")
+    }
+    #expect(try z.listed("tree") == ["tree/README.md", "tree/Readme.md"])
+    #expect(try z.read("tree/README.md") == "upper" && z.read("tree/Readme.md") == "lower")
+
+    // An archive on that disk collects its files there, where the two names are two: nothing is refused.
+    let there = volume.appendingPathComponent("there.zip")
+    try FileManager.default.copyItem(at: z.file, to: there)
+    #expect(try z.copy([tree], to: URL.archive(there).child("in"), .move).isEmpty)
+    #expect(try Archive.listTree(URL.archive(there).child("in")).map(\.url.archivePath).sorted()
+        == ["in/README.md", "in/Readme.md", "in/other.txt"])
+    #expect(!z.s.exists("volume/far/tree"))
 }
 
 @Test func deletingAFolderLeavesNamesThatOnlyBeginLikeIt() throws {
