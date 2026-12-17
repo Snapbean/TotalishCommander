@@ -58,6 +58,33 @@ final class Sandbox: Sendable {
     #expect(inside.map(\.url.path) == [s.root.path, link.appendingPathComponent("inside.txt").path])
 }
 
+/// One panel on a symlinked folder, the other on the real one: copying a file across is copying it onto
+/// itself, and overwriting would delete it.
+@Test func aFileIsNotCopiedOntoItselfThroughALinkedFolder() throws {
+    let s = try Sandbox()
+    let real = try s.dir("real")
+    try s.file("real/a.txt", "A")
+    let link = s.root.appendingPathComponent("link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    for kind in [TransferKind.copy, .move] {
+        let errors = Transfers.transfer(kind, plan: [(link.appendingPathComponent("a.txt"), real.appendingPathComponent("a.txt"))],
+                                        policy: .overwrite)
+        #expect(errors.map(\.message).contains { $0.contains("the same") })
+        #expect(s.read("real/a.txt") == "A")
+    }
+}
+
+/// A link to a folder is copied as the link: what the folder holds can't be in conflict.
+@Test func aLinkToAFolderIsOneConflictNotTheFilesItLeadsTo() throws {
+    let s = try Sandbox()
+    try s.file("elsewhere/x.txt")
+    try FileManager.default.createSymbolicLink(at: try s.dir("source/A").appendingPathComponent("lnk"),
+                                               withDestinationURL: s.root.appendingPathComponent("elsewhere"))
+    try s.file("target/A/lnk/x.txt")
+    let conflicts = try Transfers.conflicts(in: [(s.root.appendingPathComponent("source/A"), s.root.appendingPathComponent("target/A"))])
+    #expect(conflicts.map(\.target.lastPathComponent) == ["lnk"])
+}
+
 @Test func splitsExtension() {
     let f = FileItem(url: URL(fileURLWithPath: "/x/archive.tar.gz"), name: "archive.tar.gz", isDirectory: false, isHidden: false, size: 0, modified: nil)
     #expect(f.baseName == "archive.tar" && f.fileExtension == "gz")

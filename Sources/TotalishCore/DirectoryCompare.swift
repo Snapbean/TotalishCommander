@@ -172,7 +172,7 @@ public enum DirectoryCompare {
         init(_ items: [FileItem], below root: URL, _ includeHidden: Bool) throws {
             self.includeHidden = includeHidden
             let base = Transfers.path(root), prefix = base.hasSuffix("/") ? base : base + "/"
-            byFolder = try Dictionary(grouping: items.filter { !$0.isParentLink }) { item in
+            byFolder = try Dictionary(grouping: items.filter { !$0.isParentLink }.map(\.unfollowed)) { item in
                 let path = Transfers.path(item.url)
                 guard path.hasPrefix(prefix) else {
                     throw SFTPError(message: "Cannot compare: \(item.url.displayPath) is not in \(root.displayPath).")

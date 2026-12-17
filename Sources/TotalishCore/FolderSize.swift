@@ -11,10 +11,8 @@ public enum FolderSize {
         return folder.isRemote ? try remote(folder, progress: progress) : try local(folder, progress: progress)
     }
 
-    /// Walks the tree. Symlinks below count as themselves, they are not followed, and neither are volumes mounted
-    /// below. A folder that is itself a symlink is measured where it points: the panel lists it as that folder.
+    /// Walks the tree. Symlinks count as themselves, they are not followed, and neither are volumes mounted below.
     private static func local(_ folder: URL, progress: TransferProgress?) throws -> Int64 {
-        let folder = folder.resolvingSymlinksInPath()
         let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey]
         // A subfolder that can't be read is skipped; the folder itself failing is an error.
         var failure: Error?

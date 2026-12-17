@@ -22,6 +22,13 @@ public struct FileItem: Equatable, Sendable {
     /// What the entry is called in its list: its name, after the folder it is shown in.
     public var title: String { shownIn + name }
 
+    /// The entry as copying and comparing take it: a symlink is the link, not the folder the panel opens.
+    var unfollowed: FileItem {
+        guard isSymlink, isDirectory else { return self }
+        return FileItem(url: url, name: name, isDirectory: false, isHidden: isHidden, size: size, modified: modified,
+                        isParentLink: isParentLink, isSymlink: true, isDateOnly: isDateOnly, shownIn: shownIn)
+    }
+
     public init(url: URL, name: String, isDirectory: Bool, isHidden: Bool, size: Int64, modified: Date?,
                 isParentLink: Bool = false, isSymlink: Bool = false, isDateOnly: Bool = false, shownIn: String = "") {
         self.isDateOnly = isDateOnly

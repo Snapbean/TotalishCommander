@@ -269,6 +269,21 @@ private let trash: URL = {
     return folder
 }()
 
+/// The panels open a link to a folder as the folder, but ⇧F2 compares it as the link, like ⌃S does.
+@Test func aLinkToAFolderIsComparedAsTheLink() throws {
+    let s = try Sandbox()
+    let left = try s.dir("left"), right = try s.dir("right")
+    try s.file("elsewhere/x.txt")
+    try FileManager.default.createSymbolicLink(at: left.appendingPathComponent("docs"),
+                                               withDestinationURL: s.root.appendingPathComponent("elsewhere"))
+    try s.file("right/docs/x.txt")
+    let walked = summary(try DirectoryCompare.compare(left, right, includeHidden: true))
+    let listed = summary(try DirectoryCompare.compare(left: DirectoryLister.list(left, showHidden: true), in: left,
+                                                      right: DirectoryLister.list(right, showHidden: true), in: right))
+    #expect(walked.first == "docs: different")
+    #expect(listed == walked)
+}
+
 /// A folder reached through a symlink lists its files under their real paths: they must still be
 /// found, not taken for missing (which would offer everything on the other side for deletion).
 @Test func aFolderReachedThroughASymlinkIsNotTakenForEmpty() throws {

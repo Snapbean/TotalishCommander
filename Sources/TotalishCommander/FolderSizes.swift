@@ -5,7 +5,7 @@ import TotalishCore
 
 extension MainWindowController {
     /// The active panel's folders, without ".." and without what the quick filter hides. Without links to
-    /// folders too: one may lead to a whole disk. Space measures one on its own.
+    /// folders too: one may lead to a whole disk.
     var visibleFolders: [URL] {
         active.items.filter { $0.isDirectory && !$0.isParentLink && !$0.isSymlink }.map(\.url)
     }

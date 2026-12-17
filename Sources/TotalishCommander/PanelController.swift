@@ -630,7 +630,10 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
         guard let item = cursorItem else { return }
         if !item.isParentLink {
             if marked.contains(item.url) { marked.remove(item.url) } else { marked.insert(item.url) }
-            if item.isDirectory, marked.contains(item.url), folderSizes[item.url] == nil { calculateSizes(of: [item.url], alert: false) }
+            // Not a link to a folder: it may lead to a whole disk.
+            if item.isDirectory, !item.isSymlink, marked.contains(item.url), folderSizes[item.url] == nil {
+                calculateSizes(of: [item.url], alert: false)
+            }
             table.reloadData(forRowIndexes: [row], columnIndexes: IndexSet(0..<table.numberOfColumns))
             updateStatus()
         }

@@ -60,16 +60,6 @@ private func du(_ folder: URL) throws -> Int64? {
     #expect(try FolderSize.measure(awkward) > 0)
 }
 
-/// The panel lists a link to a folder as a folder, so its size is that of the folder it points at.
-@Test func aFolderThatIsASymlinkIsMeasuredWhereItPoints() throws {
-    let s = try Sandbox()
-    try s.file("real/a.bin", String(repeating: "x", count: 300_000))
-    let real = s.root.appendingPathComponent("real"), link = s.root.appendingPathComponent("link")
-    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
-    #expect(try FolderSize.measure(link) == FolderSize.measure(real))
-    #expect(try FolderSize.measure(link) >= 300_000)
-}
-
 @Test func emptyFolderHasNoSizeAndLinksAreNotFollowed() throws {
     let s = try Sandbox()
     let empty = try s.dir("empty")

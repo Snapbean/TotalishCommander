@@ -194,8 +194,8 @@ public enum Transfers {
         let src = source.url
         var target = target
         if src.isSameMachine(as: target) {
-            if path(src) == path(target) { throw SFTPError(message: "Source and target are the same.") }
-            if source.isDirectory && path(target).hasPrefix(path(src) + "/") {
+            if realPath(src) == realPath(target) { throw SFTPError(message: "Source and target are the same.") }
+            if source.isDirectory && realPath(target).hasPrefix(realPath(src) + "/") {
                 throw SFTPError(message: "Cannot copy or move a folder into itself.")
             }
         }
@@ -492,6 +492,13 @@ public enum Transfers {
         url.isRemote ? url.remotePath : url.standardizedFileURL.path
     }
 
+    /// Like `path`, with the links on the way to a local entry resolved (not the entry itself, which is
+    /// copied as the link it may be): one file reached through a symlinked folder and by its real path is one.
+    private static func realPath(_ url: URL) -> String {
+        guard !url.isRemote, let parent = url.parentDirectory else { return path(url) }
+        return path(parent.resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent))
+    }
+
     /// Moves within one machine (and, locally, one volume) are renames: instant, nothing to copy.
     private static func canRename(_ source: URL, to target: URL, _ kind: TransferKind) -> Bool {
         guard kind == .move, source.isSameMachine(as: target) else { return false }
@@ -524,7 +531,7 @@ public enum Transfers {
     private static func liveChildren(of url: URL) throws -> [FileItem] {
         let items = url.isArchive ? try Archive.list(url, showHidden: true)
             : url.isRemote ? try SFTP.list(url, showHidden: true) : try DirectoryLister.list(url, showHidden: true)
-        return items.filter { !$0.isParentLink }
+        return items.filter { !$0.isParentLink }.map(\.unfollowed)
     }
 
     /// Renames onto a free name; an existing target the user chose to overwrite has been removed before.
