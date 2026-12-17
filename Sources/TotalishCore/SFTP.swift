@@ -416,7 +416,7 @@ public enum SFTPListing {
         if let folders, !folders.contains(Location.normalize(String(parentPath))) { return nil }
 
         let name = String(nameSub)
-        let url = path.hasPrefix("/") && directory.isRemote
+        let url = path.utf8.first == UInt8(ascii: "/") && directory.isRemote
             ? URL.remote(host: directory.host!, path: Location.normalize(String(path)))
             : directory.child(name)
         let modified = month.flatMap { dates.date(month: $0, day: day, timeOrYear: parsedTime) }
@@ -570,7 +570,8 @@ public enum SFTPListing {
         let trimmed = path[..<end]
         guard let slash = trimmed.utf8.lastIndex(of: 0x2F) else { return ("", trimmed) }
         let name = trimmed[trimmed.utf8.index(after: slash)...]
-        let parent = slash == trimmed.utf8.startIndex ? trimmed[...slash] : trimmed[..<slash]
+        // Half-open: `...slash` would take the whole Character, a combining mark after the "/" with it.
+        let parent = slash == trimmed.utf8.startIndex ? trimmed[..<trimmed.utf8.index(after: slash)] : trimmed[..<slash]
         return (parent, name)
     }
 

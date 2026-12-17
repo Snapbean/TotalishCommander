@@ -202,7 +202,8 @@ public enum Transfers {
                 let taken = Set(try liveChildren(of: folder).map(\.name))
                 target = folder.child(freeName(for: target.lastPathComponent, isDirectory: source.isDirectory, taken: taken))
             }
-            if source.isDirectory && realPath(target).hasPrefix(realPath(src) + "/") {
+            // By byte: "/" and a combining mark after it are one Character, which hasPrefix would not match.
+            if source.isDirectory && realPath(target).utf8.starts(with: (realPath(src) + "/").utf8) {
                 throw SFTPError(message: "Cannot copy or move a folder into itself.")
             }
         }

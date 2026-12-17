@@ -39,7 +39,7 @@ public enum Archive {
     /// Everything below `root`, a folder inside an archive.
     static func listTree(_ root: URL) throws -> [FileItem] {
         let file = root.archiveFile, prefix = root.archivePath.isEmpty ? "" : root.archivePath + "/"
-        return try archiveIndex(of: file).entries.values.filter { $0.path.hasPrefix(prefix) }.map { item($0, in: file) }
+        return try archiveIndex(of: file).entries.values.filter { $0.path.utf8.starts(with: prefix.utf8) }.map { item($0, in: file) }
     }
 
     static func item(at url: URL) throws -> FileItem? {
@@ -487,10 +487,11 @@ enum ArchiveListing {
 
     /// The path a member name stands for: no "./", no leading or trailing slash. Nil for the archive's
     /// own top level ("./") and for names that would lead out of the archive ("../x").
+    /// By byte: a "/" and a combining mark after it are one Character, yet the "/" still separates.
     static func normalized(_ member: String) -> String? {
-        let parts = member.split(separator: "/").filter { $0 != "." }
-        guard !parts.isEmpty, !parts.contains("..") else { return nil }
-        return parts.joined(separator: "/")
+        let parts = member.utf8.split(separator: UInt8(ascii: "/")).filter { !$0.elementsEqual(".".utf8) }
+        guard !parts.isEmpty, !parts.contains(where: { $0.elementsEqual("..".utf8) }) else { return nil }
+        return parts.map { String(Substring($0)) }.joined(separator: "/")
     }
 
     /// tar prints a backslash as `\\`, control characters as `\n`, `\t`, … and bytes that are not text as `\303`.
