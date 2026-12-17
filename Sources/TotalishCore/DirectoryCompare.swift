@@ -79,7 +79,8 @@ public enum DirectoryCompare {
             let path = Transfers.path(resolved(url))
             return path.hasSuffix("/") ? path : path + "/"
         }
-        return !slash(a).hasPrefix(slash(b)) && !slash(b).hasPrefix(slash(a))
+        // By byte: a "/" and a combining mark after it are one Character, yet the "/" still separates.
+        return !slash(a).utf8.starts(with: slash(b).utf8) && !slash(b).utf8.starts(with: slash(a).utf8)
     }
 
     /// A local folder by its real path, which is how its listing names what it holds.
@@ -197,14 +198,15 @@ public enum DirectoryCompare {
             var grouped: [String: [FileItem]] = [:]
             for item in items.lazy.filter({ !$0.isParentLink }).map(\.unfollowed) {
                 let path = Transfers.path(item.url)
-                guard path.hasPrefix(prefix) else {
+                // By byte, as the file system reads a path: "/" and a combining mark after it are one Character.
+                guard path.utf8.starts(with: prefix.utf8) else {
                     throw SFTPError(message: "Cannot compare: \(item.url.displayPath) is not in \(root.displayPath).")
                 }
-                var rel = path.dropFirst(prefix.count)
+                var rel = path[path.utf8.index(path.startIndex, offsetBy: prefix.utf8.count)...]
                 while rel.last == "/" { rel = rel.dropLast() }
                 let folder: String
                 if let slash = rel.utf8.lastIndex(of: 0x2F) {
-                    folder = String(rel[...slash])
+                    folder = String(rel[..<rel.utf8.index(after: slash)])
                 } else {
                     folder = ""
                 }

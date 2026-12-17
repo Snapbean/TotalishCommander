@@ -619,3 +619,11 @@ func remoteCompareAndSync() throws {
     #expect(try SFTP.item(at: remoteRoot.child("newer left.txt"))?.size == 3)
     #expect(try DirectoryCompare.compare(left, remoteRoot, includeHidden: true).isEmpty)
 }
+
+/// "/" and a combining mark after it are one Character, yet the "/" still separates.
+@Test func aNameStartingWithACombiningMarkIsComparedInItsFolder() {
+    let entries = compare([item(localLeft, "\u{301}top.txt"), item(localLeft, "docs/"), item(localLeft, "docs/\u{301}readme.txt")],
+                          [item(localRight, "docs/")])
+    #expect(summary(entries) == ["docs/\u{301}readme.txt: onlyLeft", "\u{301}top.txt: onlyLeft"])
+    #expect(!DirectoryCompare.canCompare(localLeft, localLeft.child("\u{301}inside")))
+}

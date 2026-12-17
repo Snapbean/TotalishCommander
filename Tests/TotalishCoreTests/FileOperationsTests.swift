@@ -249,3 +249,14 @@ private func item(_ name: String, dir: Bool = false, size: Int64 = 0, age: TimeI
     #expect(errors.isEmpty)
     #expect(!s.exists("dst/src") && s.read("src/a.txt") == "A")
 }
+
+/// "/" and a combining mark after it are one Character: the folder below is still inside.
+@Test func aFolderIsNotCopiedIntoASubfolderWhoseNameStartsWithACombiningMark() throws {
+    let s = try Sandbox()
+    try s.file("a/in.txt")
+    let inside = try s.dir("a/\u{301}sub")
+    let errors = Transfers.transfer(.copy, plan: [(s.root.appendingPathComponent("a"), inside.appendingPathComponent("a"))],
+                                    policy: .skip)
+    #expect(errors.count == 1 && errors.first?.message.contains("into itself") == true, "\(errors)")
+    #expect(!s.exists("a/\u{301}sub/a"))
+}

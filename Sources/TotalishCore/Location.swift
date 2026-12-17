@@ -55,7 +55,8 @@ public extension URL {
         var c = URLComponents()
         c.scheme = "sftp"
         c.host = host
-        c.path = path.hasPrefix("/") ? path : "/" + path
+        // By byte: "/" and a combining mark after it are one Character, which hasPrefix("/") would not match.
+        c.path = path.utf8.first == UInt8(ascii: "/") ? path : "/" + path
         return c.url!
     }
 
@@ -111,11 +112,11 @@ public enum Location {
             return .remote(host: String(match.1), path: normalize(path.isEmpty ? "/" : path))
         }
         if base.isRemote {
-            let path = input.hasPrefix("/") ? input : (base.remotePath as NSString).appendingPathComponent(input)
+            let path = input.utf8.first == UInt8(ascii: "/") ? input : (base.remotePath as NSString).appendingPathComponent(input)
             return .remote(host: base.host!, path: normalize(path))
         }
         let expanded = (input as NSString).expandingTildeInPath
-        if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded).standardizedFileURL }
+        if expanded.utf8.first == UInt8(ascii: "/") { return URL(fileURLWithPath: expanded).standardizedFileURL }
         return base.appendingPathComponent(expanded).standardizedFileURL
     }
 

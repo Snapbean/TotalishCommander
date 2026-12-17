@@ -356,3 +356,16 @@ func remoteListingMatchesPatterns() throws {
     #expect(names(NamePattern("jpg", containing: true)) == ["B.JPG", "a.jpg", "jpg", "sp ace 'q' & co.jpg"])
     #expect(names(NamePattern("*.png")).isEmpty)
 }
+
+/// "/" and a combining mark after it are one Character, yet the "/" still separates, also at the top.
+@Test func parsesNamesStartingWithACombiningMark() {
+    let root = URL.remote(host: "h", path: "/")
+    let output = """
+        sftp> ls -lan "/"
+        -rw-r--r--    ? 1000     1000           10 Dec  1 09:15 /\u{301}top.txt
+        """
+    #expect(SFTPListing.parse(output, in: root, listed: [root]).map(\.url.remotePath) == ["/\u{301}top.txt"])
+    #expect(URL.remote(host: "h", path: "/\u{301}x").remotePath == "/\u{301}x")
+    #expect(Location.parse("/\u{301}x", relativeTo: URL.remote(host: "h", path: "/data")).remotePath == "/\u{301}x")
+    #expect(Location.parse("/\u{301}x", relativeTo: URL(fileURLWithPath: "/tmp")).path == "/\u{301}x")
+}

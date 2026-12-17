@@ -216,3 +216,16 @@ private func copyOut(of folder: URL, only names: [String]? = nil, to out: String
     #expect(s.read("out/dir/more.txt") == "more")
     #expect(Archive.passes.withLock { $0[top.archiveFile.path] } == 1)
 }
+
+/// "/" and a combining mark after it are one Character, yet the "/" still separates: such a name is no
+/// nameless folder, and copying its folder out takes it along.
+@Test func aNameStartingWithACombiningMarkStaysInItsFolder() throws {
+    let s = try Sandbox()
+    let top = try tarball([Member("x//\u{301}y", "fused"), Member("dir/\u{301}z.txt", "mark"), Member("dir/plain.txt", "p")], in: s)
+    #expect(try Archive.list(top.child("x"), showHidden: true).map(\.name) == ["..", "\u{301}y"])
+    #expect(try copyOut(of: top, to: "out", in: s).isEmpty)
+    #expect(s.read("out/x/\u{301}y") == "fused")
+    #expect(s.read("out/dir/\u{301}z.txt") == "mark" && s.read("out/dir/plain.txt") == "p")
+    // Onto what is already there: the conflicts are skipped, without a nameless folder to recurse into.
+    #expect(try copyOut(of: top, to: "out", in: s).isEmpty)
+}
