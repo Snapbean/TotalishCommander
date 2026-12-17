@@ -22,6 +22,20 @@ extension PanelController {
         return FileDrop.sources(marked: items.filter { marked.contains($0.url) }.map(\.url), dragged: items[row].url)
     }
 
+    /// What ⌘C puts on the pasteboard: the files F5 would copy, when they are on this Mac's disk. Files on a
+    /// remote machine or in an archive have no file URL another app could paste, so ⌘C is off there.
+    var pasteboardSources: [URL] {
+        let sources = selectedSources
+        return sources.allSatisfy(\.isFileURL) ? sources : []
+    }
+
+    /// What ⌘V copies into the folder the panel shows: the files on `pasteboard`, as a drop from another app
+    /// would bring them. None where such a drop is refused: inside an archive, in search results, under a sheet.
+    func pastedSources(from pasteboard: NSPasteboard) -> [URL] {
+        guard view.window?.attachedSheet == nil, FileDrop.allows(move: false, from: nil, to: directory) else { return [] }
+        return pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
     /// One pasteboard item per file. Other apps see the files on this Mac's disk, as file URLs.
     static func pasteboardItem(for url: URL) -> NSPasteboardItem {
         let item = NSPasteboardItem()

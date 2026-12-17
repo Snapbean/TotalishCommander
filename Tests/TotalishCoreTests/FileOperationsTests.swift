@@ -62,19 +62,21 @@ final class Sandbox: Sendable {
 }
 
 /// One panel on a symlinked folder, the other on the real one: copying a file across is copying it onto
-/// itself, and overwriting would delete it.
-@Test func aFileIsNotCopiedOntoItselfThroughALinkedFolder() throws {
+/// itself, which keeps both, not a conflict whose overwrite would delete it. A move is refused.
+@Test func aFileReachedThroughALinkedFolderIsKnownAsItself() throws {
     let s = try Sandbox()
     let real = try s.dir("real")
     try s.file("real/a.txt", "A")
     let link = s.root.appendingPathComponent("link")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
-    for kind in [TransferKind.copy, .move] {
-        let errors = Transfers.transfer(kind, plan: [(link.appendingPathComponent("a.txt"), real.appendingPathComponent("a.txt"))],
-                                        policy: .overwrite)
-        #expect(errors.map(\.message).contains { $0.contains("the same") })
-        #expect(s.read("real/a.txt") == "A")
-    }
+    let plan: Transfers.Plan = [(link.appendingPathComponent("a.txt"), real.appendingPathComponent("a.txt"))]
+
+    #expect(try Transfers.conflicts(in: plan).isEmpty)
+    #expect(Transfers.transfer(.copy, plan: plan, policy: .overwrite).isEmpty)
+    #expect(s.read("real/a.txt") == "A" && s.read("real/a (2).txt") == "A")
+    let errors = Transfers.transfer(.move, plan: plan, policy: .overwrite)
+    #expect(errors.map(\.message).contains { $0.contains("the same") })
+    #expect(s.read("real/a.txt") == "A")
 }
 
 /// A link to a folder is copied as the link: what the folder holds can't be in conflict.
@@ -140,13 +142,20 @@ final class Sandbox: Sendable {
     #expect(s.read("right/a.txt") == "new" && s.read("right/sub/x.txt") == "newx")
 }
 
-@Test func refusesCopyOntoItselfOrIntoItself() throws {
+@Test func aCopyOntoItselfKeepsBothAndAMoveOntoItselfOrACopyIntoItselfIsRefused() throws {
     let s = try Sandbox()
-    let a = try s.file("a.txt")
-    let d = try s.dir("d")
-    #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [a], destination: s.root), policy: .overwrite).count == 1)
+    let a = try s.file("a.txt", "a")
+    let d = try s.dir("d"); try s.file("d/x.txt", "x")
+    // As when pasting into the folder the files came from: no conflict to ask about, the copies get free names.
+    let plan = try Transfers.plan(sources: [a, d], destination: s.root)
+    #expect(try Transfers.conflicts(in: plan).isEmpty)
+    #expect(Transfers.transfer(.copy, plan: plan, policy: .skip).isEmpty)
+    #expect(s.read("a.txt") == "a" && s.read("a (2).txt") == "a")
+    #expect(s.read("d/x.txt") == "x" && s.read("d (2)/x.txt") == "x")
+
+    #expect(Transfers.transfer(.move, plan: try Transfers.plan(sources: [a], destination: s.root), policy: .overwrite).count == 1)
     #expect(Transfers.transfer(.copy, plan: try Transfers.plan(sources: [d], destination: d), policy: .overwrite).count == 1)
-    #expect(s.exists("a.txt"))
+    #expect(s.exists("a.txt") && !s.exists("a (3).txt"))
 }
 
 @Test func moveMergesDirectoriesAndRemovesEmptySource() throws {
