@@ -532,7 +532,8 @@ final class PanelController: NSViewController, NSTableViewDataSource, NSTableVie
     }
 
     @objc private func doubleClicked() {
-        guard table.clickedRow >= 0 else { return }
+        // A background refresh may have shortened the list while the click was tracked.
+        guard items.indices.contains(table.clickedRow) else { return }
         open(items[table.clickedRow])
     }
 
